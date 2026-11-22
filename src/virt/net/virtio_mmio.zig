@@ -20,9 +20,6 @@ pub const size = 0x1000;
 /// the IRQ given on the guest's cmdline
 pub const irq = 5;
 
-/// the MAC address of the guest's NIC. locally administered (bit 1 of the first byte)
-pub const guest_mac: [6]u8 = .{ 0x52, 0x54, 0x00, 0x14, 0x41, 0x44 };
-
 /// "virt", little endian
 const magic: u32 = 0x74726976;
 /// 1 is the legacy interface, 2 the one of virtio 1.0 and later

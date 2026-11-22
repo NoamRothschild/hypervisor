@@ -91,6 +91,10 @@ pub const VMState = struct {
     /// tags this guest's serial output on COM2, see `debug.COM2`
     id: u8,
 
+    ip: [4]u8,
+    mac: [6]u8,
+    net_group: u16,
+
     // devices shared by every vcpu
     serial: io.Serial,
     /// the 8259 pair, wired to the BSP's LINT0 only, see `Vcpu.pendingPicIrq`
@@ -103,6 +107,7 @@ pub const VMState = struct {
     pub const VMConfig = struct {
         /// index of the guest, see `VMState.id`
         id: u8,
+        net_group: u16,
         os: enum { linux, windows } = .linux,
         vcpu_count: u8 = 1,
         /// each block size is 1GB
@@ -119,6 +124,14 @@ pub const VMState = struct {
     pub fn prepare(self: *VMState, pcpu: *Pcpu, guest_allocator: *GuestAllocator, config: VMConfig) !void {
         self.guest_ram_block_count = config.ram_block_count;
         self.id = config.id;
+        self.net_group = config.net_group;
+        self.ip = .{
+            192,
+            168,
+            1,
+            config.id +% 1,
+        };
+        self.mac = .{ 0x52, 0x54, 0x00, 0x00, 0x00, config.id +% 1 };
 
         const eptp = try ept.init(self, guest_allocator, config.ram_block_count);
 
@@ -141,7 +154,7 @@ pub const VMState = struct {
 
         self.serial = .{};
         self.pic = .init;
-        self.virtio_net = .init(virtio_mmio.guest_mac, try mem_allocator.kalloc.create(virtio.Backlog));
+        self.virtio_net = .init(self.mac, try mem_allocator.kalloc.create(virtio.Backlog));
         self.pending_irq = 0;
 
         self.cpus = try mem_allocator.kalloc.alloc(Vcpu, config.vcpu_count);

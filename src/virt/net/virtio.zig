@@ -140,7 +140,7 @@ pub const NetDevice = struct {
     fn transmit(self: *NetDevice, vcpu: *Vcpu, frame: []const u8) void {
         logFrame("TX", frame);
         var reply: [max_frame]u8 = undefined;
-        if (responder.respond(frame, &reply)) |n|
+        if (responder.respond(vcpu.vm, frame, &reply)) |n|
             self.receive(vcpu, reply[0..n]);
     }
 

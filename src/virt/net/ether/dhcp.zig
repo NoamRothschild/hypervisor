@@ -1,5 +1,8 @@
 //! DHCP (RFC 2131, options in RFC 2132). it runs over UDP, see `Udp.dhcp`
+const std = @import("std");
 const eth = @import("../ethernet.zig");
+const VMState = @import("../../vmx.zig").VMState;
+const Frame = eth.Frame;
 const Be = eth.Be;
 const Mac = eth.Mac;
 const Ip = eth.Ip;
@@ -92,6 +95,7 @@ pub const Option = enum(u8) {
     server_id = 54,
     /// a list of option codes the client wants in the reply
     param_request_list = 55,
+    classless_static_route = 121,
     end = 255,
     _,
 };
@@ -174,6 +178,22 @@ pub const OptionWriter = struct {
         @memcpy(self.buf[self.len + 2 ..][0..data.len], data);
         self.len += 2 + data.len;
         return true;
+    }
+
+    pub fn putInt(self: *OptionWriter, code: Option, comptime Int: type, data: Int) bool {
+        const ActuallyInt = @Int(.unsigned, @bitSizeOf(Int));
+        var buf: [@sizeOf(Int)]u8 = undefined;
+        std.mem.writeInt(
+            ActuallyInt,
+            buf[0..],
+            if (@typeInfo(Int) == .@"enum")
+                @intFromEnum(data)
+            else
+                data,
+            .big,
+        );
+
+        return self.put(code, &buf);
     }
 
     /// closes the options. returns their length, `end` included

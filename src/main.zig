@@ -101,7 +101,8 @@ pub fn kmain() !void {
         try guest_state.prepare(&pcpu, &guest_alloc, .{
             .id = @intCast(i),
             .ram_block_count = 2, // 2GB memory
-            .vcpu_count = 3,
+            .net_group = 1,
+            .vcpu_count = 2,
         });
         try linux.load(guest_state);
     }

@@ -109,6 +109,11 @@ pub const Udp = extern struct {
         const bytes: [*]const u8 = @ptrCast(self);
         return @ptrCast(bytes + @sizeOf(Udp));
     }
+
+    pub fn isDhcp(self: *const Udp) bool {
+        return self.src_port.get() == 67 and self.dst_port.get() == 68 or
+            self.src_port.get() == 68 and self.dst_port.get() == 67;
+    }
 };
 
 /// true if `frame` is long enough for a `T` (`Arp` or `Ipv4`) after the Ethernet header
