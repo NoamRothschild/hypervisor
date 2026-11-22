@@ -132,6 +132,7 @@ pub const VMState = struct {
             config.id +% 1,
         };
         self.mac = .{ 0x52, 0x54, 0x00, 0x00, 0x00, config.id +% 1 };
+        @import("net/responder.zig").net_group[config.id +% 1] = self;
 
         const eptp = try ept.init(self, guest_allocator, config.ram_block_count);
 

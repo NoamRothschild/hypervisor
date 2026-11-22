@@ -111,7 +111,7 @@ pub const NetDevice = struct {
     /// the driver wrote QueueNotify: `queue` has new buffers
     pub fn notify(self: *NetDevice, vcpu: *Vcpu, queue: u32) error{Aborted}!void {
         switch (queue) {
-            rx_q => self.flushBacklog(vcpu),
+            rx_q => self.flushBacklog(vcpu.vm),
             tx_q => self.processTx(vcpu) catch |err|
                 return vcpu.abortMsg("virtio-net TX: {s}\n", .{@errorName(err)}),
             else => {},
@@ -141,41 +141,41 @@ pub const NetDevice = struct {
         logFrame("TX", frame);
         var reply: [max_frame]u8 = undefined;
         if (responder.respond(vcpu.vm, frame, &reply)) |n|
-            self.receive(vcpu, reply[0..n]);
+            self.receive(vcpu.vm, reply[0..n]);
     }
 
     /// hands a frame to the guest: into an RX buffer, or into the backlog if it
     /// has none posted. drops it if the backlog is full too
-    pub fn receive(self: *NetDevice, vcpu: *Vcpu, frame: []const u8) void {
+    pub fn receive(self: *NetDevice, vm: *VMState, frame: []const u8) void {
         // only skip the backlog when it is empty, so frames stay in order
-        if (self.backlog.isEmpty() and self.deliver(vcpu, frame)) return;
+        if (self.backlog.isEmpty() and self.deliver(vm, frame)) return;
         if (!self.backlog.push(frame)) self.rx_dropped += 1;
     }
 
     /// delivers backlogged frames, oldest first, until the guest runs out of RX buffers
-    fn flushBacklog(self: *NetDevice, vcpu: *Vcpu) void {
+    fn flushBacklog(self: *NetDevice, vm: *VMState) void {
         while (self.backlog.peek()) |frame| {
-            if (!self.deliver(vcpu, frame)) return;
+            if (!self.deliver(vm, frame)) return;
             self.backlog.drop();
         }
     }
 
     /// copies `frame` into the next RX chain. false if the guest has none posted
-    fn deliver(self: *NetDevice, vcpu: *Vcpu, frame: []const u8) bool {
+    fn deliver(self: *NetDevice, vm: *VMState, frame: []const u8) bool {
         const q = &self.queues[rx_q];
         if (!q.ready or !self.status.driver_ok or frame.len > max_frame) return false;
-        const head = (q.pop(vcpu.vm) catch return false) orelse return false;
+        const head = (q.pop(vm) catch return false) orelse return false;
 
         var buf: Packet = undefined;
         const hdr: NetHdr = .{ .num_buffers = 1 };
         @memcpy(buf[0..@sizeOf(NetHdr)], std.mem.asBytes(&hdr));
         @memcpy(buf[@sizeOf(NetHdr)..][0..frame.len], frame);
 
-        var chain = q.chain(vcpu.vm, head);
+        var chain = q.chain(vm, head);
         const written = chain.write(buf[0 .. @sizeOf(NetHdr) + frame.len]);
         // push it even if the packet didn't fit, or the driver loses the buffer
-        q.push(vcpu.vm, head, written) catch return false;
-        self.interrupt(vcpu.vm, q);
+        q.push(vm, head, written) catch return false;
+        self.interrupt(vm, q);
         return true;
     }
 
