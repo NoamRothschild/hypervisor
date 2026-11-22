@@ -10,6 +10,7 @@ const Vcpu = @import("vcpu.zig").Vcpu;
 const Pcpu = @import("pcpu.zig").Pcpu;
 const io = @import("io.zig");
 const virtio = @import("net/virtio.zig");
+const net_group = @import("net/group.zig");
 const virtio_mmio = @import("net/virtio_mmio.zig");
 const rdmsr = msr.rdmsr;
 const wrmsr = msr.wrmsr;
@@ -93,7 +94,7 @@ pub const VMState = struct {
 
     ip: [4]u8,
     mac: [6]u8,
-    net_group: u16,
+    net_group: *net_group.Group,
 
     // devices shared by every vcpu
     serial: io.Serial,
@@ -107,7 +108,7 @@ pub const VMState = struct {
     pub const VMConfig = struct {
         /// index of the guest, see `VMState.id`
         id: u8,
-        net_group: u16,
+        net_group: u8,
         os: enum { linux, windows } = .linux,
         vcpu_count: u8 = 1,
         /// each block size is 1GB
@@ -124,7 +125,6 @@ pub const VMState = struct {
     pub fn prepare(self: *VMState, pcpu: *Pcpu, guest_allocator: *GuestAllocator, config: VMConfig) !void {
         self.guest_ram_block_count = config.ram_block_count;
         self.id = config.id;
-        self.net_group = config.net_group;
         self.ip = .{
             192,
             168,
@@ -132,7 +132,7 @@ pub const VMState = struct {
             config.id +% 1,
         };
         self.mac = .{ 0x52, 0x54, 0x00, 0x00, 0x00, config.id +% 1 };
-        @import("net/responder.zig").net_group[config.id +% 1] = self;
+        self.net_group = try net_group.pool.add(config.net_group, self);
 
         const eptp = try ept.init(self, guest_allocator, config.ram_block_count);
 

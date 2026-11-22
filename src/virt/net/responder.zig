@@ -11,9 +11,6 @@ const Frame = eth.Frame;
 const Mac = eth.Mac;
 const Ip = eth.Ip;
 
-/// FIXME: will be a dynamically allocated hashmap in the future
-pub var net_group: [256]?*VMState = @splat(null);
-
 const gw_mac: Mac = .{ 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 }; // what QEMU's slirp uses
 
 fn gw_ip(vm: *const VMState) [4]u8 {
@@ -35,12 +32,13 @@ pub fn respond(vm: *VMState, in: []const u8, out: []u8) ?usize {
             if (ip.headerLen() < @sizeOf(eth.Ipv4)) break :ipv4 null;
 
             // send to another guest in the same net group
-            const octet4 = ip.dst[ip.dst.len - 1];
-            if (octet4 != vm.ip[vm.ip.len - 1] and octet4 < 254) {
-                const dst_vm = net_group[octet4] orelse return null;
+            const dst_id = ip.dst[ip.dst.len - 1] -% 1;
+            if (dst_id != vm.id and dst_id < 254) {
+                // NOTE: the `orelse return null` here might be incorrect
+                const dst_vm = vm.net_group.find(dst_id) orelse return null;
                 const req_mut: *Frame = @constCast(req);
                 req_mut.dst = dst_vm.mac;
-                std.log.info("forwarded pkt from .{d} to .{d}\n", .{ vm.ip[vm.ip.len - 1], octet4 });
+                std.log.info("forwarded pkt from .{d} to .{d}\n", .{ vm.ip[vm.ip.len - 1], dst_id +% 1 });
                 dst_vm.virtio_net.receive(dst_vm, in);
                 return null;
             }
