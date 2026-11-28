@@ -268,7 +268,7 @@ pub const ScreenInfo = extern struct {
     /// 0x3a
     ext_lfb_base: u32 align(1),
     /// 0x3e
-    _reserved: [2]u8 align(1),
+    _rsvd: [2]u8 align(1),
 };
 
 pub const ApmBiosInfo = extern struct {

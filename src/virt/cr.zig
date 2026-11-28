@@ -22,24 +22,20 @@ pub const Cr0 = packed struct(u64) {
     et: bool,
     /// numeric error
     ne: bool,
-    /// reserved
-    rsvd1: u10 = 0,
+    _rsvd1: u10 = 0,
     /// write protect
     wp: bool,
-    /// reserved
-    rsvd2: u1 = 0,
+    _rsvd2: u1 = 0,
     /// alignment mask
     am: bool,
-    /// reserved
-    rsvd3: u10 = 0,
+    _rsvd3: u10 = 0,
     /// not-Write Through
     nw: bool,
     /// cache disable
     cd: bool,
     /// paging
     pg: bool,
-    /// reserved
-    rsvd4: u32 = 0,
+    _rsvd4: u32 = 0,
 };
 
 /// contains the VA of the last page fault
@@ -68,7 +64,7 @@ pub const Cr4 = packed struct(u64) {
     osfxsr: bool,
     /// operating system support for unmasked SIMD floating-point exceptions
     osxmmexcpt: bool,
-    /// virtual machine extensions
+    /// user-mode instruction prevention
     umip: bool,
     /// 57-bit linear addresses. If set, CPU uses 5-level paging
     la57: bool = false,
@@ -76,16 +72,14 @@ pub const Cr4 = packed struct(u64) {
     vmxe: bool,
     /// safer mode extensions enable
     smxe: bool,
-    /// reserved
-    rsvd2: u1 = 0,
+    _rsvd2: u1 = 0,
     /// enables the instructions RDFSBASE, RDGSBASE, WRFSBASE, and WRGSBASE
     fsgsbase: bool,
     /// pCID enable
     pcide: bool,
     /// xSAVE and processor extended states enable
     osxsave: bool,
-    /// reserved
-    rsvd3: u1 = 0,
+    _rsvd3: u1 = 0,
     /// supervisor mode execution protection enable
     smep: bool,
     /// supervisor mode access protection enable
@@ -96,8 +90,7 @@ pub const Cr4 = packed struct(u64) {
     cet: bool,
     /// protection keys for supervisor-mode pages enable
     pks: bool,
-    /// reserved
-    rsvd4: u39 = 0,
+    _rsvd4: u39 = 0,
 };
 
 fn crPassthroughRead(vcpu: *Vcpu, exit_qual: vmx.ExitQualification.Cr) error{Aborted}!void {
@@ -124,7 +117,7 @@ fn crPassthroughWrite(vcpu: *Vcpu, exit_qual: vmx.ExitQualification.Cr) error{Ab
         },
         3 => {
             // TODO: opt for INVVPID rather than INVEPT (extra uneccessary flushes)
-            ept.invept(.single_context, @bitCast(vmread(.EPT_POINTER)));
+            ept.invept(.single_context, vmx.vmreadAs(ept.EPTP, .EPT_POINTER));
 
             // in VMX Operation, the guest’s CR3[63] must always be 0. (related to PCID)
             cr_val &= ~@as(u64, 1 << 63);
@@ -161,10 +154,9 @@ fn adjustGuestCr0(cr0: *u64) void {
     cr0.* &= msr.rdmsr(.IA32_VMX_CR0_FIXED1);
 }
 
-/// Update IA-32e mode of the vCPU.
 fn updateIa32e() void {
-    const cr0: Cr0 = @bitCast(vmx.vmread(.GUEST_CR0));
-    const cr4: Cr4 = @bitCast(vmx.vmread(.GUEST_CR4));
+    const cr0 = vmx.vmreadAs(Cr0, .GUEST_CR0);
+    const cr4 = vmx.vmreadAs(Cr4, .GUEST_CR4);
     const ia32e_enabled = cr0.pg and cr4.pae;
 
     var entry_ctrl: u32 = @truncate(vmread(.VM_ENTRY_CONTROLS));

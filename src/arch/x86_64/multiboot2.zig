@@ -1,3 +1,4 @@
+//! ref: https://www.gnu.org/software/grub/manual/multiboot2/multiboot.html
 const std = @import("std");
 const hhdm = @import("../../mem/hhdm.zig");
 
@@ -39,24 +40,11 @@ pub const TagType = enum(u32) {
     efi64_ih = 20,
     load_base_addr = 21,
 
-    // struct multiboot_tag
-    // {
-    //   multiboot_uint32_t type;
-    //   multiboot_uint32_t size;
-    // };
     pub const Tag = extern struct {
         type: TagType,
         size: u32,
     };
 
-    // struct multiboot_tag_mmap
-    // {
-    //   multiboot_uint32_t type;
-    //   multiboot_uint32_t size;
-    //   multiboot_uint32_t entry_size;
-    //   multiboot_uint32_t entry_version;
-    //   struct multiboot_mmap_entry entries[0];
-    // };
     pub const MMAP = extern struct {
         type: TagType,
         size: u32,
@@ -68,14 +56,6 @@ pub const TagType = enum(u32) {
         }
     };
 
-    // struct multiboot_tag_module
-    // {
-    //   multiboot_uint32_t type;
-    //   multiboot_uint32_t size;
-    //   multiboot_uint32_t mod_start;
-    //   multiboot_uint32_t mod_end;
-    //   char cmdline[0];
-    // };
     pub const Module = extern struct {
         type: TagType,
         size: u32,
@@ -104,18 +84,6 @@ pub const TagType = enum(u32) {
     };
 };
 
-// struct multiboot_mmap_entry
-// {
-//   multiboot_uint64_t addr;
-//   multiboot_uint64_t len;
-// #define MULTIBOOT_MEMORY_AVAILABLE              1
-// #define MULTIBOOT_MEMORY_RESERVED               2
-// #define MULTIBOOT_MEMORY_ACPI_RECLAIMABLE       3
-// #define MULTIBOOT_MEMORY_NVS                    4
-// #define MULTIBOOT_MEMORY_BADRAM                 5
-//   multiboot_uint32_t type;
-//   multiboot_uint32_t zero;
-// };
 pub const MMAPEntry = extern struct {
     addr: u64,
     len: u64,

@@ -29,7 +29,7 @@ pub const Desc = extern struct {
         /// the device writes the buffer (RX), otherwise it only reads it (TX)
         write: bool,
         indirect: bool,
-        reserved: u13,
+        _rsvd: u13,
     };
 };
 

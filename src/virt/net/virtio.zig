@@ -15,10 +15,10 @@ pub const VirtioStatus = packed struct(u32) {
     driver: bool = false, // 0x02
     driver_ok: bool = false, // 0x04
     feat_ok: bool = false, // 0x08
-    rsvd: u2 = 0,
+    _rsvd: u2 = 0,
     needs_reset: bool = false, // 0x40
     failed: bool = false, // 0x80
-    rsvd1: u24 = 0,
+    _rsvd1: u24 = 0,
 };
 
 pub const DeviceID = enum(u32) {
@@ -185,7 +185,7 @@ pub const NetDevice = struct {
         if (!q.wantsInterrupt(vm)) return;
         self.interrupt_status |= int_used_buffer;
         // the virtual PIC injects it into the BSP once the guest unmasks it and sets IF
-        vm.pending_irq |= 1 << virtio_mmio.irq;
+        vm.pending_irq.set(virtio_mmio.irq);
     }
 };
 

@@ -12,13 +12,13 @@ pub const Icr = packed struct(u64) {
     dest_mode: DestMode,
     /// send pending. always reads 0, an IPI is delivered before the ICR write returns
     delivery_status: u1 = 0,
-    rsvd0: u1 = 0,
+    _rsvd0: u1 = 0,
     /// false only in the "INIT level de-assert" IPI, which modern cpus ignore
     level_assert: bool,
     trigger: Trigger,
-    rsvd1: u2 = 0,
+    _rsvd1: u2 = 0,
     shorthand: Shorthand,
-    rsvd2: u36 = 0,
+    _rsvd2: u36 = 0,
     /// an APIC ID (physical mode) or a logical ID to match against LDRs (logical mode)
     dest: u8,
 

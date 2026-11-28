@@ -23,18 +23,37 @@ const spurious_vector = 0xF0;
 const isr_base = 0x100;
 /// interrupt request register, laid out like `isr_base`
 const irr_base = 0x200;
+const lvt_cmci = 0x2F0;
 const icr_low = 0x300;
 const icr_high = 0x310;
 const lvt_timer = 0x320;
+const lvt_thermal = 0x330;
+const lvt_perfmon = 0x340;
 const lvt_lint0 = 0x350;
+const lvt_lint1 = 0x360;
+const lvt_error = 0x370;
 const timer_initial_count = 0x380;
 const timer_current_count = 0x390;
 const timer_divide_config = 0x3E0;
 
-/// LVT entry bit 16
-const lvt_masked = 1 << 16;
-/// spurious vector register bit 8
 const svr_apic_enabled = 1 << 8;
+const icr_delivery_pending: u32 = 1 << 12;
+
+/// a local vector table entry. only the timer's uses `timer_mode`
+const Lvt = packed struct(u32) {
+    vector: u8 = 0,
+    delivery_mode: DeliveryMode = .fixed,
+    _rsvd1: u1 = 0,
+    delivery_pending: bool = false,
+    polarity: u1 = 0,
+    remote_irr: u1 = 0,
+    trigger_mode: u1 = 0,
+    masked: bool = false,
+    timer_mode: TimerMode = .one_shot,
+    _rsvd2: u13 = 0,
+
+    const DeliveryMode = enum(u3) { fixed = 0b000, smi = 0b010, nmi = 0b100, init = 0b101, extint = 0b111, _ };
+};
 
 /// the APIC timer's input clock runs at TSC / `tsc_per_bus_cycle`. CPUID 0x15
 /// reports it as the core crystal clock, which Linux takes as the timer's frequency.
@@ -66,11 +85,12 @@ pub fn eptViolation(vcpu: *Vcpu, violating_addr: ept.GuestPhys) error{Aborted}!v
             std.log.info("lapic STORE @ 0x{x} = 0x{x}\n", .{ offset, val });
 
             switch (offset) {
-                0x30, processor_priority, 0x100...0x270, timer_current_count => {},
+                // read-only, the ISR, TMR and IRR among them
+                version, processor_priority, isr_base...irr_base + 0x70, timer_current_count => {},
                 eoi => endOfInterrupt(vcpu),
                 icr_low => {
                     // the IPI is delivered right away, so it never reads as send pending
-                    vcpu.virt_lapic[lapic_index] = val & ~(@as(u32, 1) << 12);
+                    vcpu.virt_lapic[lapic_index] = val & ~icr_delivery_pending;
                     ipi.send(vcpu);
                 },
                 timer_initial_count => {
@@ -81,15 +101,14 @@ pub fn eptViolation(vcpu: *Vcpu, violating_addr: ept.GuestPhys) error{Aborted}!v
             }
         },
     }
-
-    // first ept violation is
-    // mov eax, dword ptr [rdi - 0xa04000]
-    // for
-    // 8B 87 00 C0 5F FF
 }
 
 fn lapicReg(vcpu: *Vcpu, offset: usize) *u32 {
     return &vcpu.virt_lapic[offset / 4];
+}
+
+fn lvtReg(vcpu: *Vcpu, offset: usize) Lvt {
+    return @bitCast(lapicReg(vcpu, offset).*);
 }
 
 /// The state a LAPIC powers up in, and goes back to on INIT: software disabled,
@@ -100,14 +119,12 @@ pub fn reset(vcpu: *Vcpu) void {
     lapicReg(vcpu, version).* = 0x0005_0014; // version 0x14, maximum LVT index 5
     lapicReg(vcpu, destination_format).* = 0xFFFF_FFFF; // flat model
     lapicReg(vcpu, spurious_vector).* = 0x0000_00FF;
-    // 0x2F0 CMCI, 0x320 timer, 0x330 thermal, 0x340 perfmon, 0x350 LINT0, 0x360 LINT1, 0x370 error
-    for ([_]usize{ 0x2F0, 0x320, 0x330, 0x340, 0x350, 0x360, 0x370 }) |lvt|
-        lapicReg(vcpu, lvt).* = lvt_masked;
+    for ([_]usize{ lvt_cmci, lvt_timer, lvt_thermal, lvt_perfmon, lvt_lint0, lvt_lint1, lvt_error }) |lvt|
+        lapicReg(vcpu, lvt).* = @bitCast(Lvt{ .masked = true });
     vcpu.lapic_timer_start_tsc = 0;
-    vcpu.lapic_timer_deadline_tsc = 0;
+    vcpu.lapic_timer_deadline_tsc = null;
 }
 
-/// ID[31:24]
 pub fn apicId(vcpu: *Vcpu) u8 {
     return @truncate(lapicReg(vcpu, apic_id).* >> 24);
 }
@@ -121,7 +138,6 @@ pub fn ipiTarget(vcpu: *Vcpu) ipi.Target {
     };
 }
 
-/// the interrupt command register as the guest last wrote it, both halves
 pub fn icr(vcpu: *Vcpu) ipi.Icr {
     const high: u64 = lapicReg(vcpu, icr_high).*;
     return @bitCast(high << 32 | lapicReg(vcpu, icr_low).*);
@@ -156,9 +172,8 @@ pub fn acceptVector(vcpu: *Vcpu, vector: u8) void {
 /// its LAPIC, the PIC is wired straight to the cpu (virtual wire mode), as a BIOS leaves it.
 pub fn acceptsExtInt(vcpu: *Vcpu) bool {
     if (!softwareEnabled(vcpu)) return true;
-    const lvt = lapicReg(vcpu, lvt_lint0).*;
-    const delivery_extint = 0b111;
-    return lvt & lvt_masked == 0 and (lvt >> 8) & 0b111 == delivery_extint;
+    const lvt = lvtReg(vcpu, lvt_lint0);
+    return !lvt.masked and lvt.delivery_mode == .extint;
 }
 
 /// PPR: the TPR, or the priority class of the highest vector in service if that is higher.
@@ -201,33 +216,27 @@ fn highestVector(vcpu: *Vcpu, base: usize) ?u8 {
 fn timerStart(vcpu: *Vcpu, initial: u32) void {
     const now = tsc.read();
     vcpu.lapic_timer_start_tsc = now;
-    vcpu.lapic_timer_deadline_tsc = if (initial == 0) 0 else now + @as(u64, initial) * tscPerTick(vcpu);
-}
-
-/// The TSC at which the timer next fires, null if it is stopped or one-shot and already fired.
-pub fn timerDeadline(vcpu: *Vcpu) ?u64 {
-    const deadline = vcpu.lapic_timer_deadline_tsc;
-    return if (deadline == 0) null else deadline;
+    vcpu.lapic_timer_deadline_tsc = if (initial == 0) null else now + @as(u64, initial) * tscPerTick(vcpu);
 }
 
 /// Fires the timer if its deadline passed: raises the LVT's vector in the IRR,
 /// then re-arms a periodic timer or stops a one-shot one.
 /// Called before every VM entry, the preemption timer makes sure one happens in time.
 pub fn timerPoll(vcpu: *Vcpu) void {
-    const deadline = timerDeadline(vcpu) orelse return;
+    const deadline = vcpu.lapic_timer_deadline_tsc orelse return;
     const now = tsc.read();
     if (now < deadline) return;
 
-    const lvt = lapicReg(vcpu, lvt_timer).*;
+    const lvt = lvtReg(vcpu, lvt_timer);
     // a masked timer still counts down, it just doesn't interrupt
-    if (lvt & lvt_masked == 0) setVector(vcpu, irr_base, @truncate(lvt));
+    if (!lvt.masked) setVector(vcpu, irr_base, lvt.vector);
 
-    if (timerMode(lvt) == .periodic) {
+    if (lvt.timer_mode == .periodic) {
         const period = @as(u64, lapicReg(vcpu, timer_initial_count).*) * tscPerTick(vcpu);
         // the IRR has one bit per vector, so periods missed meanwhile merge into this one
         vcpu.lapic_timer_deadline_tsc = deadline + period * ((now - deadline) / period + 1);
     } else {
-        vcpu.lapic_timer_deadline_tsc = 0;
+        vcpu.lapic_timer_deadline_tsc = null;
     }
 }
 
@@ -238,17 +247,13 @@ pub fn timerCurrentCount(vcpu: *Vcpu) u32 {
     if (initial == 0) return 0;
 
     const ticks = (tsc.read() -% vcpu.lapic_timer_start_tsc) / tscPerTick(vcpu);
-    if (timerMode(lapicReg(vcpu, lvt_timer).*) == .periodic)
+    if (lvtReg(vcpu, lvt_timer).timer_mode == .periodic)
         return initial - @as(u32, @intCast(ticks % initial));
     return if (ticks >= initial) 0 else initial - @as(u32, @intCast(ticks));
 }
 
-/// LVT timer bits 17-18. TSC-deadline isn't advertised in CPUID, so the guest doesn't pick it
+/// TSC-deadline isn't advertised in CPUID, so the guest doesn't pick it
 const TimerMode = enum(u2) { one_shot = 0b00, periodic = 0b01, tsc_deadline = 0b10, _ };
-
-fn timerMode(lvt: u32) TimerMode {
-    return @enumFromInt(@as(u2, @truncate(lvt >> 17)));
-}
 
 fn tscPerTick(vcpu: *Vcpu) u64 {
     return tsc_per_bus_cycle * timerDivisor(lapicReg(vcpu, timer_divide_config).*);

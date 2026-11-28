@@ -45,23 +45,17 @@ pub fn setup(vcpu: *Vcpu, kalloc: *KAlloc, eptp: ept.EPTP) !void {
         \\ str %rbx
         \\ and $0xf8, %rbx
     );
-    vmwrite(.VMCS_LINK_POINTER, @bitCast(@as(i64, -1)));
+    vmwrite(.VMCS_LINK_POINTER, @as(i64, -1));
 
     const debug_msr = rdmsr(.IA32_DEBUGCTLMSR);
     vmwrite(.GUEST_IA32_DEBUGCTL, @as(u32, @truncate(debug_msr)));
     vmwrite(.GUEST_IA32_DEBUGCTL_HIGH, debug_msr >> 32);
 
-    // time stamp counter offset
     vmwrite(.TSC_OFFSET, 0);
     vmwrite(.TSC_OFFSET_HIGH, 0);
 
     vmwrite(.PAGE_FAULT_ERROR_CODE_MASK, 0);
     vmwrite(.PAGE_FAULT_ERROR_CODE_MASK, 0);
-
-    // // TEMPORARY: trap every exception so the first guest fault reports its
-    // // vector and RIP, instead of escalating through an empty guest IDT into an
-    // // opaque triple fault
-    // vmwrite(.EXCEPTION_BITMAP, 0xffff_ffff);
 
     vmwrite(.VM_EXIT_MSR_STORE_COUNT, 0);
     vmwrite(.VM_EXIT_MSR_LOAD_COUNT, 0);
@@ -88,7 +82,7 @@ pub fn setup(vcpu: *Vcpu, kalloc: *KAlloc, eptp: ept.EPTP) !void {
         // a guest entered with paging off (so it can build its own) cannot be launched
         .required(.CPU_BASED_CTL2_UNRESTRICTED_GUEST, error.UnrestrictedGuestUnsupported),
     }));
-    vmwrite(.EPT_POINTER, @bitCast(eptp));
+    vmwrite(.EPT_POINTER, eptp);
 
     vmwrite(.PIN_BASED_VM_EXEC_CONTROL, try adjustControls(PinBasedVmExecutionControl, .IA32_VMX_PINBASED_CTLS, &.{
         .required(.PIN_BASED_EXT_INTR_EXITING, error.ExternalInterruptsExitUnsupported),
@@ -207,13 +201,7 @@ pub fn setGuestStart(start: GuestStart) void {
     vmwrite(.GUEST_ACTIVITY_STATE, 0);
 }
 
-/// calls vmwrite for the given selector with the given value
-/// example usage:
-///
-/// vmwrite("mov $1, %rbx", my_selector);
-/// ^^ will call `vmwrite my_selector, 1`
-///
-/// the result of the assembly expression should be stored in rbx.
+/// writes whatever `value_instr` leaves in rbx, e.g. `vmwriteAsm(.HOST_CR0, "mov %cr0, %rbx")`
 inline fn vmwriteAsm(selector: vmx.SelectorField, value_instr: []const u8) void {
     asm volatile (std.fmt.comptimePrint(
             \\ {s}
@@ -264,7 +252,30 @@ fn adjustControls(comptime CtrlType: type, by_msr: msr.All, specs: []const Contr
     return all_ctrl;
 }
 
-fn setGuestSegment(seg_reg: SegReg, selector: u16, base: u64, limit: u32, access_rights: u32) void {
+/// a segment's access-rights field in the VMCS
+const AccessRights = packed struct(u32) {
+    type: u4,
+    /// a code or data segment, not a system one
+    s: bool = true,
+    dpl: u2 = 0,
+    present: bool = true,
+    _rsvd1: u4 = 0,
+    avl: bool = false,
+    long_mode: bool = false,
+    default_32bit: bool = false,
+    granularity_4k: bool = false,
+    unusable: bool = false,
+    _rsvd2: u15 = 0,
+
+    const code_execute_read_accessed = 0xb;
+    const data_read_write_accessed = 0x3;
+    const tss32_busy = 0xb;
+
+    const busy_tss: AccessRights = .{ .type = tss32_busy, .s = false };
+    const unusable_ldt: AccessRights = .{ .type = 0, .s = false, .present = false, .unusable = true };
+};
+
+fn setGuestSegment(seg_reg: SegReg, selector: u16, base: u64, limit: u32, access_rights: AccessRights) void {
     const offset = @intFromEnum(seg_reg) * 2;
     const oS = offsetSelector;
     vmwrite(oS(.GUEST_ES_SELECTOR, offset), selector);
@@ -278,10 +289,8 @@ fn setGuestSegment(seg_reg: SegReg, selector: u16, base: u64, limit: u32, access
 /// memory. The matching descriptors have to exist in the GDT the guest OS
 /// loader writes into guest RAM.
 fn setupGuestState32() void {
-    // G=1, D/B=1, P=1, S=1, type=0xb (execute/read/accessed)
-    const code_ar: u32 = 0xc09b;
-    // G=1, D/B=1, P=1, S=1, type=0x3 (read/write/accessed)
-    const data_ar: u32 = 0xc093;
+    const code_ar: AccessRights = .{ .type = AccessRights.code_execute_read_accessed, .default_32bit = true, .granularity_4k = true };
+    const data_ar: AccessRights = .{ .type = AccessRights.data_read_write_accessed, .default_32bit = true, .granularity_4k = true };
     // The byte-granular limit, not the 20-bit descriptor value: a limit of
     // 0xfffff with G=1 was being taken literally, so every fetch at or above
     // 1MB raised #GP(0) while the same byte ran fine below it.
@@ -291,21 +300,17 @@ fn setupGuestState32() void {
     for ([_]SegReg{ .ds, .es, .ss, .fs, .gs }) |seg|
         setGuestSegment(seg, 0x18, 0, flat_limit, data_ar);
 
-    // VM entry requires a usable TR even though the guest never task-switches;
-    // type 0xb is a busy 32-bit TSS.
-    setGuestSegment(.tr, 0, 0, 0xffff, 0x8b);
-    // bit 16 marks the segment unusable
-    setGuestSegment(.ldtr, 0, 0, 0, 0x10000);
+    // VM entry requires a usable TR even though the guest never task-switches
+    setGuestSegment(.tr, 0, 0, 0xffff, .busy_tss);
+    setGuestSegment(.ldtr, 0, 0, 0, .unusable_ldt);
 }
 
 /// Guest segment state an AP starts in after a startup IPI: real mode, with CS
 /// at `vector` << 12 (selector `vector` << 8) and IP 0, the other segments at 0.
 /// every limit is 64KB.
 fn setupGuestStateReal(vector: u8) void {
-    // P=1, S=1, type=0xb (execute/read/accessed), 16-bit
-    const code_ar: u32 = 0x9b;
-    // P=1, S=1, type=0x3 (read/write/accessed), 16-bit
-    const data_ar: u32 = 0x93;
+    const code_ar: AccessRights = .{ .type = AccessRights.code_execute_read_accessed };
+    const data_ar: AccessRights = .{ .type = AccessRights.data_read_write_accessed };
     const real_limit: u32 = 0xffff;
 
     setGuestSegment(.cs, @as(u16, vector) << 8, @as(u64, vector) << 12, real_limit, code_ar);
@@ -313,8 +318,8 @@ fn setupGuestStateReal(vector: u8) void {
         setGuestSegment(seg, 0, 0, real_limit, data_ar);
 
     // same as in `setupGuestState32`: VM entry wants a usable, busy TR
-    setGuestSegment(.tr, 0, 0, 0xffff, 0x8b);
-    setGuestSegment(.ldtr, 0, 0, 0, 0x10000);
+    setGuestSegment(.tr, 0, 0, 0xffff, .busy_tss);
+    setGuestSegment(.ldtr, 0, 0, 0, .unusable_ldt);
 }
 
 /// Guest control registers for an entry with paging off, in 32-bit protected mode

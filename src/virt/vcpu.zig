@@ -9,22 +9,21 @@ const ept = @import("ept.zig");
 const simulate = @import("simulate.zig");
 const pic_hw = @import("../arch/x86_64/pic.zig");
 const lapic = @import("smp/lapic.zig");
+const cr = @import("cr.zig");
 const virtio_mmio = @import("net/virtio_mmio.zig");
 const rdmsr = msr.rdmsr;
 const vmread = vmx.vmread;
+const vmreadAs = vmx.vmreadAs;
 const vmwrite = vmx.vmwrite;
 
 /// Everything that belongs to a single logical core of the guest. State shared
 /// by all cores lives in `vmx.VMState`.
 pub const Vcpu = struct {
-    /// the VM this vcpu belongs to
     vm: *vmx.VMState,
     /// position in `vm.cpus`
     index: usize,
-    /// whether the scheduler (`Pcpu.run`) may enter the vcpu
     state: State,
     vmcs_region: ept.HostPhys,
-    /// whether the VMCS was launched, the next entry is a `vmresume` then
     launched: bool,
 
     host_msr: msr.MsrArea,
@@ -39,8 +38,8 @@ pub const Vcpu = struct {
     virt_lapic: [1024]u32 = @splat(0),
     /// TSC when the guest last wrote the APIC timer's initial count, see `lapic.timerCurrentCount`
     lapic_timer_start_tsc: u64,
-    /// TSC at which the APIC timer next fires, 0 when it doesn't. see `lapic.timerPoll`
-    lapic_timer_deadline_tsc: u64,
+    /// null while the timer is stopped, or one-shot and already fired
+    lapic_timer_deadline_tsc: ?u64,
 
     /// guest state to (re)start from, written into the VMCS by the next `prepareEntry`.
     /// set by `start`.
@@ -55,9 +54,8 @@ pub const Vcpu = struct {
     /// x87, MMX and SSE registers in the FXSAVE format. the hypervisor itself is built
     /// without SSE, so they stay untouched between an exit and the next entry.
     /// no XSAVE: CPUID hides it, so the guest only uses this much.
-    fpu: [512]u8 align(16),
-    /// the guest's last page fault address
-    cr2: u64,
+    fpu: FxsaveArea align(16),
+    cr2: cr.Cr2,
 
     pub const State = enum {
         /// not started yet: an AP waits for another vcpu's INIT-SIPI-SIPI
@@ -70,6 +68,29 @@ pub const Vcpu = struct {
         halted,
         /// stopped for good: aborted, faulted or shut down
         stopped,
+    };
+
+    /// the memory layout `fxsave64` writes and `fxrstor64` reads
+    pub const FxsaveArea = extern struct {
+        fcw: u16,
+        fsw: u16 = 0,
+        ftw: u8 = 0,
+        _rsvd1: u8 = 0,
+        fop: u16 = 0,
+        fip: u64 = 0,
+        fdp: u64 = 0,
+        mxcsr: u32,
+        mxcsr_mask: u32 = 0,
+        st_mm: [8][16]u8 = @splat(@splat(0)),
+        xmm: [16][16]u8 = @splat(@splat(0)),
+        _rsvd2: [96]u8 = @splat(0),
+
+        /// what FNINIT and a reset MXCSR leave: every exception masked
+        pub const reset: FxsaveArea = .{ .fcw = 0x037f, .mxcsr = 0x1f80 };
+
+        comptime {
+            std.debug.assert(@sizeOf(FxsaveArea) == 512);
+        }
     };
 
     pub const Regs = extern struct {
@@ -120,10 +141,7 @@ pub const Vcpu = struct {
         self.pending_start = null;
         lapic.reset(self);
         self.cr2 = 0;
-        // the x87 and SSE state after reset (what FNINIT and a reset MXCSR leave)
-        self.fpu = @splat(0);
-        std.mem.writeInt(u16, self.fpu[0..2], 0x037f, .little); // FCW: every exception masked
-        std.mem.writeInt(u32, self.fpu[24..28], 0x1f80, .little); // MXCSR: every exception masked
+        self.fpu = .reset;
 
         try self.allocVmcsRegion();
     }
@@ -152,7 +170,6 @@ pub const Vcpu = struct {
         );
     }
 
-    /// makes the vcpu runnable, starting from `start_state` on its next entry
     pub fn start(self: *Vcpu, start_state: vmcs.GuestStart) void {
         self.pending_start = start_state;
         self.state = .runnable;
@@ -176,7 +193,6 @@ pub const Vcpu = struct {
         self.start(.{ .real_mode = .{ .vector = vector } });
     }
 
-    /// Prepares the VMCS region. `vmclear()` and `vmptrld()` activate it, after `Pcpu.init`.
     fn allocVmcsRegion(self: *Vcpu) !void {
         const vmcs_page = try mem_allocator.kalloc.allocPage();
         const vmcs_region_phys = hhdm.physOf(vmcs_page);
@@ -250,40 +266,37 @@ pub const Vcpu = struct {
         self.host_msr = try .init(alloc);
         self.guest_msr = try .init(alloc);
 
-        const hm = &self.host_msr;
-        const gm = &self.guest_msr;
+        const host = &self.host_msr;
+        const guest = &self.guest_msr;
 
-        // host msrs
-        hm.set(.TSC_AUX, rdmsr(.TSC_AUX));
-        hm.set(.STAR, rdmsr(.STAR));
-        hm.set(.LSTAR, rdmsr(.LSTAR));
-        hm.set(.CSTAR, rdmsr(.CSTAR));
-        hm.set(.SYSCALL_MASK, rdmsr(.SYSCALL_MASK));
-        hm.set(.KERNEL_GS_BASE, rdmsr(.KERNEL_GS_BASE));
+        host.set(.TSC_AUX, rdmsr(.TSC_AUX));
+        host.set(.STAR, rdmsr(.STAR));
+        host.set(.LSTAR, rdmsr(.LSTAR));
+        host.set(.CSTAR, rdmsr(.CSTAR));
+        host.set(.SYSCALL_MASK, rdmsr(.SYSCALL_MASK));
+        host.set(.KERNEL_GS_BASE, rdmsr(.KERNEL_GS_BASE));
 
-        // guest msrs
-        gm.set(.TSC_AUX, 0);
-        gm.set(.STAR, 0);
-        gm.set(.LSTAR, 0);
-        gm.set(.CSTAR, 0);
-        gm.set(.SYSCALL_MASK, 0);
-        gm.set(.KERNEL_GS_BASE, 0);
+        guest.set(.TSC_AUX, 0);
+        guest.set(.STAR, 0);
+        guest.set(.LSTAR, 0);
+        guest.set(.CSTAR, 0);
+        guest.set(.SYSCALL_MASK, 0);
+        guest.set(.KERNEL_GS_BASE, 0);
 
-        const hm_low: u32 = @truncate(hm.phys());
-        const hm_high: u32 = @truncate(hm.phys() >> 32);
+        const host_low: u32 = @truncate(host.phys());
+        const host_high: u32 = @truncate(host.phys() >> 32);
 
-        const gm_low: u32 = @truncate(gm.phys());
-        const gm_high: u32 = @truncate(gm.phys() >> 32);
+        const guest_low: u32 = @truncate(guest.phys());
+        const guest_high: u32 = @truncate(guest.phys() >> 32);
 
-        vmwrite(.VM_EXIT_MSR_LOAD_ADDR, hm_low);
-        vmwrite(.VM_EXIT_MSR_STORE_ADDR, gm_low);
-        vmwrite(.VM_ENTRY_MSR_LOAD_ADDR, gm_low);
-        vmwrite(.VM_EXIT_MSR_LOAD_ADDR_HIGH, hm_high);
-        vmwrite(.VM_EXIT_MSR_STORE_ADDR_HIGH, gm_high);
-        vmwrite(.VM_ENTRY_MSR_LOAD_ADDR_HIGH, gm_high);
+        vmwrite(.VM_EXIT_MSR_LOAD_ADDR, host_low);
+        vmwrite(.VM_EXIT_MSR_STORE_ADDR, guest_low);
+        vmwrite(.VM_ENTRY_MSR_LOAD_ADDR, guest_low);
+        vmwrite(.VM_EXIT_MSR_LOAD_ADDR_HIGH, host_high);
+        vmwrite(.VM_EXIT_MSR_STORE_ADDR_HIGH, guest_high);
+        vmwrite(.VM_ENTRY_MSR_LOAD_ADDR_HIGH, guest_high);
     }
 
-    /// refreshes the host msr values and the entry/exit msr counts
     pub fn updateMsrs(self: *Vcpu) void {
         for (self.host_msr.savedMsrs()) |e|
             self.host_msr.setByIndex(e.index, rdmsr(@enumFromInt(e.index)));
@@ -300,14 +313,11 @@ pub const Vcpu = struct {
         return error.Aborted;
     }
 
-    /// same as `abort`, printing why first.
     pub fn abortMsg(_: *Vcpu, comptime fmt: []const u8, args: anytype) error{Aborted}!void {
         std.log.err(fmt, args);
         return error.Aborted;
     }
 
-    /// decides what to do about a VM-exit, see `ExitAction`.
-    /// fails with `error.Aborted` when the vcpu can't continue, see `abort`.
     fn tryExitReason(self: *Vcpu, exit_reason: vmx.ExitReason, exit_qual: vmx.ExitQualification) error{Aborted}!ExitAction {
         switch (exit_reason) {
             .vmclear,
@@ -324,7 +334,7 @@ pub const Vcpu = struct {
             .ept_violation => {
                 const violating_addr: ept.GuestPhys = vmread(.GUEST_PHYSICAL_ADDRESS);
                 switch (violating_addr) {
-                    0xfee00000...0xfee00fff => try lapic.eptViolation(self, violating_addr),
+                    lapic.lapic_base...lapic.lapic_base + 0xfff => try lapic.eptViolation(self, violating_addr),
                     virtio_mmio.base...virtio_mmio.base + 0xfff => try virtio_mmio.eptViolation(self, violating_addr),
                     else => try self.abort(),
                 }
@@ -343,16 +353,14 @@ pub const Vcpu = struct {
             .io_instruction => try simulate.handleIo(self, exit_qual.io),
 
             .exception_nmi => {
-                const intr_info = vmread(.VM_EXIT_INTR_INFO);
-                const vector = intr_info & 0xff;
-                const err_valid = (intr_info >> 11) & 1;
+                const info = vmreadAs(vmx.EntryIntrInfo, .VM_EXIT_INTR_INFO);
                 std.log.err(
                     "guest exception: vector {d} (info 0x{x}) err 0x{x}{s} at rip 0x{x}, linear 0x{x}, cr2-ish qual 0x{x}\n",
                     .{
-                        vector,
-                        intr_info,
+                        info.vector,
+                        @as(u32, @bitCast(info)),
                         vmread(.VM_EXIT_INTR_ERROR_CODE),
-                        if (err_valid == 0) " (no err code)" else "",
+                        if (!info.ec_available) " (no err code)" else "",
                         vmread(.GUEST_RIP),
                         vmread(.GUEST_LINEAR_ADDRESS),
                         exit_qual.backing_int,
@@ -412,7 +420,8 @@ pub const Vcpu = struct {
         lapic.timerPoll(self);
 
         // a handler or `reinjectInterruptedEvent` already injects something this entry
-        const entry_busy = vmread(.VM_ENTRY_INTR_INFO_FIELD) & entry_intr_valid != 0;
+        const entry_info = vmreadAs(vmx.EntryIntrInfo, .VM_ENTRY_INTR_INFO_FIELD);
+        const entry_busy = entry_info.valid;
         if (!entry_busy and canTakeInterrupt()) {
             if (self.takePendingInterrupt()) |vector| {
                 const info: vmx.EntryIntrInfo = .{
@@ -421,7 +430,7 @@ pub const Vcpu = struct {
                     .ec_available = false,
                     .valid = true,
                 };
-                vmwrite(.VM_ENTRY_INTR_INFO_FIELD, @as(u32, @bitCast(info)));
+                vmwrite(.VM_ENTRY_INTR_INFO_FIELD, info);
             }
         }
 
@@ -432,11 +441,12 @@ pub const Vcpu = struct {
         vmwrite(.CPU_BASED_VM_EXEC_CONTROL, ctls);
     }
 
-    /// IF is set and there is no STI or MOV SS blocking, VM entry fails if an
-    /// interrupt is injected during either.
+    /// VM entry fails if an interrupt is injected during STI or MOV SS blocking.
     fn canTakeInterrupt() bool {
+        const blocking_by_sti: u64 = 1 << 0;
+        const blocking_by_mov_ss: u64 = 1 << 1;
         return vmread(.GUEST_RFLAGS) & rflags_if != 0 and
-            vmread(.GUEST_INTERRUPTIBILITY_INFO) & 0b11 == 0;
+            vmread(.GUEST_INTERRUPTIBILITY_INFO) & (blocking_by_sti | blocking_by_mov_ss) == 0;
     }
 
     /// Makes a halted vcpu runnable again if an interrupt waits for it, or its LAPIC
@@ -444,7 +454,7 @@ pub const Vcpu = struct {
     /// VMCS needn't be current.
     pub fn wakeIfPending(self: *Vcpu, now: u64) void {
         if (self.state != .halted) return;
-        const timer_due = if (lapic.timerDeadline(self)) |deadline| deadline <= now else false;
+        const timer_due = if (self.lapic_timer_deadline_tsc) |deadline| deadline <= now else false;
         if (timer_due or self.hasPendingInterrupt()) self.state = .runnable;
     }
 
@@ -452,7 +462,6 @@ pub const Vcpu = struct {
         return lapic.pendingVector(self) != null or self.pendingPicIrq() != null;
     }
 
-    /// marks the highest priority pending interrupt as delivered and returns its vector.
     fn takePendingInterrupt(self: *Vcpu) ?u8 {
         if (lapic.pendingVector(self)) |vector| {
             lapic.acceptVector(self, vector);
@@ -460,7 +469,7 @@ pub const Vcpu = struct {
         }
         const irq = self.pendingPicIrq() orelse return null;
         const pic = &self.vm.pic;
-        self.vm.pending_irq &= ~(@as(u16, 1) << irq);
+        self.vm.pending_irq.unset(irq);
         return if (irq < 8) pic.primary_base + irq else pic.secondary_base + (irq - 8);
     }
 
@@ -470,28 +479,26 @@ pub const Vcpu = struct {
         const pic = &self.vm.pic;
         // the PIC's INTR line is wired to the BSP's LINT0 only, as a BIOS leaves it
         if (self.index != 0) return null;
-        if (self.vm.pending_irq == 0) return null;
+        if (self.vm.pending_irq.count() == 0) return null;
         // no vector base from the guest yet
         if (pic.primary_phase != .initialized) return null;
-        // the PIC's output reaches the cpu through LINT0
         if (!lapic.acceptsExtInt(self)) return null;
 
         const secondary_masked = pic.primary_mask & (1 << pic_hw.cascade_irq) != 0;
-        const masked: u16 = @as(u16, if (secondary_masked) 0xff else pic.secondary_mask) << 8 | pic.primary_mask;
-        const injectable = self.vm.pending_irq & ~masked;
-        if (injectable == 0) return null;
-        return @intCast(@ctz(injectable));
+        const masked: pic_hw.IrqSet = .{ .mask = @as(u16, if (secondary_masked) 0xff else pic.secondary_mask) << 8 | pic.primary_mask };
+        const injectable = self.vm.pending_irq.differenceWith(masked);
+        return @intCast(injectable.findFirstSet() orelse return null);
     }
 
     /// An event the CPU was delivering to the guest when the VM-exit happened (an
     /// injected interrupt whose delivery hit an EPT violation, say) never reached
     /// the guest. Inject it again on the next entry, or it is lost.
     fn reinjectInterruptedEvent() void {
-        var info: vmx.EntryIntrInfo = @bitCast(@as(u32, @truncate(vmread(.IDT_VECTORING_INFO_FIELD))));
+        var info = vmreadAs(vmx.EntryIntrInfo, .IDT_VECTORING_INFO_FIELD);
         if (!info.valid) return;
         // bit 12 is undefined in IDT-vectoring info, and reserved in entry info
-        info.rsvd = 0;
-        vmwrite(.VM_ENTRY_INTR_INFO_FIELD, @as(u32, @bitCast(info)));
+        info._rsvd = 0;
+        vmwrite(.VM_ENTRY_INTR_INFO_FIELD, info);
         if (info.ec_available)
             vmwrite(.VM_ENTRY_EXCEPTION_ERROR_CODE, vmread(.IDT_VECTORING_ERROR_CODE));
         switch (info.type) {
@@ -501,17 +508,16 @@ pub const Vcpu = struct {
         }
     }
 
-    /// makes the next VM-entry raise #GP(0) in the guest, as hardware does for an
-    /// instruction it refuses.
     pub fn injectGp(_: *Vcpu) ExitAction {
+        const general_protection = 13;
         const info: vmx.EntryIntrInfo = .{
-            .vector = 13, // #GP
+            .vector = general_protection,
             .type = .hw_exception,
             .ec_available = true,
             .valid = true,
         };
         vmwrite(.VM_ENTRY_EXCEPTION_ERROR_CODE, 0);
-        vmwrite(.VM_ENTRY_INTR_INFO_FIELD, @as(u32, @bitCast(info)));
+        vmwrite(.VM_ENTRY_INTR_INFO_FIELD, info);
         return .resume_at_rip;
     }
 
@@ -546,8 +552,6 @@ pub const Vcpu = struct {
         return true;
     }
 
-    /// Handles the VM-exit that just happened, so the next entry resumes the guest
-    /// where it should. Stops the VM if the guest can't continue.
     pub fn handleExit(self: *Vcpu) void {
         switch (self.exitAction()) {
             // the other vcpus would wait on this one forever, so they stop with it
@@ -557,7 +561,6 @@ pub const Vcpu = struct {
         }
     }
 
-    /// Decides what to do about the VM-exit that just happened, see `ExitAction`.
     fn exitAction(self: *Vcpu) ExitAction {
         const exit_reason: vmx.ExitReason = @enumFromInt(vmread(.VM_EXIT_REASON) & 0xffff);
         const exit_qual: vmx.ExitQualification = .{
@@ -694,8 +697,6 @@ pub export fn __vmExit() callconv(.naked) void {
 }
 
 const rflags_if: u64 = 1 << 9;
-/// `VM_ENTRY_INTR_INFO_FIELD` holds an event to inject, cleared by every VM-exit
-const entry_intr_valid: u64 = 1 << 31;
 
 /// What `Vcpu.handleExit` does once a VM-exit is decided on.
 pub const ExitAction = enum {

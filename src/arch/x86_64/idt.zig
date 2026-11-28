@@ -20,7 +20,7 @@ pub const IdtGate = packed struct {
     p: u1,
     offset_mid: u16,
     offset_high: u32,
-    reserved: u32,
+    _rsvd: u32,
 };
 
 const gate_types = struct {
@@ -135,6 +135,6 @@ fn makeState(config: struct { offset: u64, segment_selector: SegmentSelector, ga
         .p = config.p,
         .offset_mid = @truncate(config.offset >> 16),
         .offset_high = @truncate(config.offset >> 32),
-        .reserved = 0,
+        ._rsvd = 0,
     };
 }

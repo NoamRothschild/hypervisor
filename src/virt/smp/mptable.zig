@@ -74,7 +74,7 @@ pub const ConfigTable = extern struct {
     lapic_addr: GuestPhys32 = lapic_base,
     ext_table_len: u16 = 0,
     ext_table_checksum: u8 = 0,
-    _reserved: u8 = 0,
+    _rsvd: u8 = 0,
 };
 
 comptime {
@@ -115,7 +115,7 @@ pub const Entry = extern struct {
             signature: u32 align(1) = 0x600,
             /// CPUID.1:EDX of the processor
             features: u32 align(1) = cpu_feature_fpu | cpu_feature_apic,
-            _reserved: [2]u32 align(1) = @splat(0),
+            _rsvd: [2]u32 align(1) = @splat(0),
 
             const cpu_feature_fpu = 1 << 0;
             const cpu_feature_apic = 1 << 9;

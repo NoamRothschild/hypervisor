@@ -35,7 +35,6 @@ pub const GroupPool = struct {
 
     pub const init: GroupPool = .{ .groups = @splat(Group.init) };
 
-    /// adds the given VM to the groups children and return the group's ptr
     pub fn add(self: *GroupPool, group_id: u8, vm: *VMState) error{OutOfMemory}!*Group {
         try self.groups[group_id].add(vm);
         return &self.groups[group_id];

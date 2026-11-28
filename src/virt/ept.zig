@@ -14,33 +14,34 @@ pub const HostPhys = address.HostPhys;
 pub const GuestPhys = address.GuestPhys;
 pub const GuestVirt = address.GuestVirt;
 
+pub const MemoryType = enum(u3) { uncacheable = 0, write_back = 6, _ };
+
 /// EPT pointer
 pub const EPTP = packed struct(u64) {
-    /// (0 = Uncacheable (UC) - 6 = Write - back(WB))
-    memory_type: u3,
+    memory_type: MemoryType,
     /// This value is 1 less than the EPT page-walk length
     page_walk_length: u3,
     /// Setting this control to 1 enables accessed and dirty flags for EPT
     dirty_access_enabled: u1,
-    rsvd1: u5 = 0,
+    _rsvd1: u5 = 0,
     /// this is phys addr truncated (physical >> 12)
     pml4_addr: u36,
-    rsvd2: u16 = 0,
+    _rsvd2: u16 = 0,
 };
 
 pub const EPT_PML4E = packed struct(u64) {
     read: u1,
     write: u1,
     execute: u1,
-    rsvd1: u5 = 0,
+    _rsvd1: u5 = 0,
     accessed: u1,
-    rsvd2: u1 = 0,
+    _rsvd2: u1 = 0,
     exec_for_usermode: u1,
-    rsvd3: u1 = 0,
+    _rsvd3: u1 = 0,
     /// this is phys addr truncated (physical >> 12)
     /// stores the addr of an EPT_PDPTE table
     phys_addr: u36,
-    rsvd4: u16 = 0,
+    _rsvd4: u16 = 0,
 
     pub fn makeEntry(phys_addr: HostPhys) @This() {
         return .{
@@ -80,16 +81,16 @@ pub const EPT_PDPTE = packed union(u64) {
         read: u1,
         write: u1,
         execute: u1,
-        rsvd1: u4 = 0,
+        _rsvd1: u4 = 0,
         page_size: u1 = 0,
         accessed: u1,
-        rsvd2: u1 = 0,
+        _rsvd2: u1 = 0,
         exec_for_usermode: u1,
-        rsvd3: u1 = 0,
+        _rsvd3: u1 = 0,
         /// this is phys addr truncated (physical >> 12)
         /// stores the addr of an EPT_PDE table
         phys_addr: u36,
-        rsvd4: u16 = 0,
+        _rsvd4: u16 = 0,
 
         pub fn makeEntry(phys_addr: u36) @This() {
             return .{
@@ -110,18 +111,18 @@ pub const EPT_PDPTE = packed union(u64) {
         read: u1,
         write: u1,
         execute: u1,
-        ept_mem_type: u3,
+        ept_mem_type: MemoryType,
         ignore_pat: u1,
         page_size: u1 = 1,
         accessed: u1,
         dirty: u1,
         exec_for_usermode: u1,
-        rsvd1: u1 = 0,
-        rsvd2: u18 = 0,
+        _rsvd1: u1 = 0,
+        _rsvd2: u18 = 0,
         /// this is phys addr truncated (physical >> 30)
         /// stores the physical addr in guest RAM
         phys_addr: u22,
-        rsvd3: u11 = 0,
+        _rsvd3: u11 = 0,
         supress_ve: u1,
 
         pub fn makeEntry(phys_addr: u22) @This() {
@@ -129,7 +130,7 @@ pub const EPT_PDPTE = packed union(u64) {
                 .read = 1,
                 .write = 1,
                 .execute = 1,
-                .ept_mem_type = 6, // Write Back
+                .ept_mem_type = .write_back,
                 .ignore_pat = 0,
                 .accessed = 0,
                 .dirty = 0,
@@ -181,16 +182,16 @@ pub const EPT_PDE = packed union(u64) {
         read: u1,
         write: u1,
         execute: u1,
-        rsvd1: u4 = 0,
+        _rsvd1: u4 = 0,
         page_size: u1 = 0,
         accessed: u1,
-        rsvd2: u1 = 0,
+        _rsvd2: u1 = 0,
         exec_for_usermode: u1,
-        rsvd3: u1 = 0,
+        _rsvd3: u1 = 0,
         /// this is phys addr truncated (physical >> 12)
         /// stores the addr of an EPT_PTE table
         phys_addr: u36,
-        rsvd4: u16 = 0,
+        _rsvd4: u16 = 0,
 
         pub fn makeEntry(phys_addr: u36) @This() {
             return .{
@@ -211,18 +212,18 @@ pub const EPT_PDE = packed union(u64) {
         read: u1,
         write: u1,
         execute: u1,
-        ept_mem_type: u3,
+        ept_mem_type: MemoryType,
         ignore_pat: u1,
         page_size: u1 = 1,
         accessed: u1,
         dirty: u1,
         exec_for_usermode: u1,
-        rsvd1: u1 = 0,
-        rsvd2: u9 = 0,
+        _rsvd1: u1 = 0,
+        _rsvd2: u9 = 0,
         /// this is phys addr truncated (physical >> 21)
         /// stores the physical addr in guest RAM
         phys_addr: u31,
-        rsvd3: u11 = 0,
+        _rsvd3: u11 = 0,
         supress_ve: u1,
 
         pub fn makeEntry(phys_addr: u31) @This() {
@@ -230,7 +231,7 @@ pub const EPT_PDE = packed union(u64) {
                 .read = 1,
                 .write = 1,
                 .execute = 1,
-                .ept_mem_type = 6, // Write Back
+                .ept_mem_type = .write_back,
                 .ignore_pat = 0,
                 .accessed = 0,
                 .dirty = 0,
@@ -281,17 +282,17 @@ pub const EPT_PTE = packed struct(u64) {
     read: u1,
     write: u1,
     execute: u1,
-    ept_mem_type: u3,
+    ept_mem_type: MemoryType,
     ignore_pat: u1,
-    rsvd1: u1 = 0,
+    _rsvd1: u1 = 0,
     accessed: u1,
     dirty: u1,
     exec_for_usermode: u1,
-    rsvd2: u1 = 0,
+    _rsvd2: u1 = 0,
     /// this is phys addr truncated (physical >> 12)
     /// stores the physical addr in guest RAM
     phys_addr: u36,
-    rsvd3: u15 = 0,
+    _rsvd3: u15 = 0,
     supress_ve: u1,
 
     pub fn makeEntry(phys_addr: HostPhys) @This() {
@@ -299,7 +300,7 @@ pub const EPT_PTE = packed struct(u64) {
             .read = 1,
             .write = 1,
             .execute = 1,
-            .ept_mem_type = 6, // Write Back
+            .ept_mem_type = .write_back,
             .ignore_pat = 0,
             .accessed = 0,
             .dirty = 0,
@@ -340,18 +341,18 @@ inline fn zeroMem(ptr: anytype, comptime elem_t: type) void {
 const guest_pml4_gpa = 0x1000;
 const guest_pdpt_gpa = 0x2000;
 
-const HugePage = [1 << 30]u8;
+const HugePage = [block_size]u8;
 const HugePagePtr = *align(0x1000) HugePage;
 
 /// Guest physical 3GB-4GB holds no RAM and is left unmapped for device MMIO.
 pub const mmio_hole_start: GuestPhys = 3 << 30;
 pub const mmio_hole_end: GuestPhys = 4 << 30;
 /// the 1GB slot of guest physical memory taken by the hole
-const hole_slot = mmio_hole_start >> 30;
+const hole_slot = mmio_hole_start >> block_shift;
 
 comptime {
     // the RAM block <-> slot translation assumes the hole is exactly one 1GB slot
-    std.debug.assert(mmio_hole_end - mmio_hole_start == 1 << 30);
+    std.debug.assert(mmio_hole_end - mmio_hole_start == block_size);
 }
 
 /// The 1GB slot of guest physical memory RAM block `i` is mapped at.
@@ -360,15 +361,16 @@ pub fn blockSlot(i: usize) usize {
 }
 
 /// The RAM block holding guest physical `addr`, null if `addr` isn't RAM.
-fn blockOf(guest_state: *vmx.VMState, addr: u64) ?usize {
-    const slot = addr >> 30;
+fn blockOf(guest_state: *vmx.VMState, addr: GuestPhys) ?usize {
+    const slot = addr >> block_shift;
     if (slot == hole_slot) return null;
     const i = if (slot < hole_slot) slot else slot - 1;
     return if (i < guest_state.guest_mem_pages.len) i else null;
 }
 
 /// the size of one RAM block, and of the guest physical slot it is mapped at
-const block_size: usize = 1 << 30;
+const block_size: usize = 1 << block_shift;
+const block_shift = 30;
 
 pub const GuestMemError = error{
     /// part of the range is outside guest RAM, or inside the MMIO hole
@@ -385,9 +387,9 @@ pub fn checkRam(guest_state: *vmx.VMState, gpa: GuestPhys, len: usize) GuestMemE
     if (len == 0) return;
     const last = std.math.add(u64, gpa, len - 1) catch return error.NotRam;
     // RAM is a run of slots, so this stops at most one slot past the last block
-    var slot = gpa >> 30;
-    while (slot <= last >> 30) : (slot += 1) {
-        if (blockOf(guest_state, slot << 30) == null) return error.NotRam;
+    var slot = gpa >> block_shift;
+    while (slot <= last >> block_shift) : (slot += 1) {
+        if (blockOf(guest_state, slot << block_shift) == null) return error.NotRam;
     }
 }
 
@@ -450,7 +452,7 @@ pub fn init(guest_state: *vmx.VMState, guest_allocator: *GuestAllocator, block_c
         return error.OutOfGuestMemory;
 
     // IA32_VMX_EPT_VPID_CAP bits this EPT layout relies on.
-    const caps: msr.IA32_VMX_EPT_VPID_CAP = @bitCast(msr.rdmsr(.IA32_VMX_EPT_VPID_CAP));
+    const caps = msr.rdmsrAs(msr.IA32_VMX_EPT_VPID_CAP, .IA32_VMX_EPT_VPID_CAP);
     if (caps.page_walk_length_4 == 0) return error.EptNoPageWalkLength4;
     if (caps.memory_type_wb == 0) return error.EptNoWriteBack;
     if (caps.pages_1gb == 0) return error.EptNo1GbPages;
@@ -502,16 +504,15 @@ pub fn init(guest_state: *vmx.VMState, guest_allocator: *GuestAllocator, block_c
 
     return EPTP{
         .dirty_access_enabled = caps.dirty_access_flags,
-        .memory_type = 6, // Write Back
+        .memory_type = .write_back,
         .page_walk_length = 4 - 1, // 4 tables walked
         .pml4_addr = @truncate(hhdm.physOf(pml4) >> 12),
     };
 }
 
-/// translates a guest-physical address to a pointer into the guest's RAM.
-pub fn guestPhysToHostVirt(guest_state: *vmx.VMState, guest_phys: GuestPhys, must_4k_align: bool) !*u8 {
-    const inner_offset: usize = @rem(guest_phys, (1 << 30));
-    if (must_4k_align and inner_offset & ((1 << 12) - 1) != 0)
+pub fn guestPhysToHostVirt(guest_state: *vmx.VMState, guest_phys: GuestPhys, alignment: enum { page_aligned, any }) !*u8 {
+    const inner_offset: usize = @rem(guest_phys, block_size);
+    if (alignment == .page_aligned and inner_offset & ((1 << 12) - 1) != 0)
         return error.Non4KAlignedPageTableEntry;
     const huge_page_idx = blockOf(guest_state, guest_phys) orelse
         return error.OOBRamAddr;
@@ -529,34 +530,34 @@ pub fn guestVirtToHostVirt(guest_state: *vmx.VMState, guest_cr3: GuestPhys, va: 
 
     // the low 12 bits hold the PCID when CR4.PCIDE=1, and bit 63 is the no-flush flag
     const cr3_masked: GuestPhys = guest_cr3 & 0x000f_ffff_ffff_f000;
-    const pml4: *[512]paging.PML4E = @ptrCast(@alignCast(try guestPhysToHostVirt(guest_state, cr3_masked, true)));
+    const pml4: *[512]paging.PML4E = @ptrCast(@alignCast(try guestPhysToHostVirt(guest_state, cr3_masked, .page_aligned)));
     const pml4e: *paging.PML4E = &pml4.*[pml4_idx];
     if (!pml4e.present()) return error.AddressUnmapped;
 
-    const pdpt: *[512]paging.PDPTE = @ptrCast(@alignCast(try guestPhysToHostVirt(guest_state, pml4e.physAddr(), true)));
+    const pdpt: *[512]paging.PDPTE = @ptrCast(@alignCast(try guestPhysToHostVirt(guest_state, pml4e.physAddr(), .page_aligned)));
     const pdpte: *paging.PDPTE = &pdpt.*[pdpt_idx];
     if (!pdpte.present()) return error.AddressUnmapped;
 
     if (pdpte.@"1 GB".ps == 1)
-        return guestPhysToHostVirt(guest_state, pdpte.physAddr(.@"1 GB") | (va & 0x3fff_ffff), false);
+        return guestPhysToHostVirt(guest_state, pdpte.physAddr(.@"1 GB") | (va & 0x3fff_ffff), .any);
 
-    const pd: *[512]paging.PDE = @ptrCast(@alignCast(try guestPhysToHostVirt(guest_state, pdpte.physAddr(.PD), true)));
+    const pd: *[512]paging.PDE = @ptrCast(@alignCast(try guestPhysToHostVirt(guest_state, pdpte.physAddr(.PD), .page_aligned)));
     const pde: *paging.PDE = &pd.*[pd_idx];
     if (!pde.present()) return error.AddressUnmapped;
 
     if (pde.@"2 MB".ps == 1)
-        return guestPhysToHostVirt(guest_state, pde.physAddr(.@"2 MB") | (va & 0x1f_ffff), false);
+        return guestPhysToHostVirt(guest_state, pde.physAddr(.@"2 MB") | (va & 0x1f_ffff), .any);
 
-    const pt: *[512]paging.PTE = @ptrCast(@alignCast(try guestPhysToHostVirt(guest_state, pde.physAddr(.PT), true)));
+    const pt: *[512]paging.PTE = @ptrCast(@alignCast(try guestPhysToHostVirt(guest_state, pde.physAddr(.PT), .page_aligned)));
     const pte: *paging.PTE = &pt.*[pt_idx];
     if (!pte.present()) return error.AddressUnmapped;
 
-    return guestPhysToHostVirt(guest_state, pte.physAddr() | (va & 0xfff), false);
+    return guestPhysToHostVirt(guest_state, pte.physAddr() | (va & 0xfff), .any);
 }
 
 pub const InvEptDescriptor = packed struct(u128) {
     eptp: EPTP,
-    rsvd: u64 = 0,
+    _rsvd: u64 = 0,
 };
 
 pub const InvEptType = enum(u64) {
@@ -601,10 +602,8 @@ pub fn readGuestVirt(comptime T: type, guest_state: *vmx.VMState, guest_cr3: Gue
     return @bitCast(bytes);
 }
 
-/// loads an image into the guest mem at addr `base_addr`
-/// `base_addr` range is [0, total_mem_available]
-pub fn writeGuest(guest_state: *vmx.VMState, image: []const u8, base_addr: GuestPhys) error{OutOfMemory}!void {
-    var chunks = guestChunks(guest_state, base_addr, image.len) catch return error.OutOfMemory;
+pub fn writeGuest(guest_state: *vmx.VMState, image: []const u8, base_addr: GuestPhys) GuestMemError!void {
+    var chunks = try guestChunks(guest_state, base_addr, image.len);
     var done: usize = 0;
     while (chunks.next()) |chunk| {
         @memcpy(chunk, image[done..][0..chunk.len]);
@@ -612,9 +611,8 @@ pub fn writeGuest(guest_state: *vmx.VMState, image: []const u8, base_addr: Guest
     }
 }
 
-/// `base_addr` range is [0, total_mem_available]
-pub fn memsetGuest(guest_state: *vmx.VMState, value: u8, base_addr: GuestPhys, len: usize) !void {
-    var chunks = guestChunks(guest_state, base_addr, len) catch return error.OutOfMemory;
+pub fn memsetGuest(guest_state: *vmx.VMState, value: u8, base_addr: GuestPhys, len: usize) GuestMemError!void {
+    var chunks = try guestChunks(guest_state, base_addr, len);
     while (chunks.next()) |chunk| @memset(chunk, value);
 }
 

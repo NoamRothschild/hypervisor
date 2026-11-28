@@ -4,8 +4,8 @@ const outb = debug.outb;
 const wait = debug.wait;
 const timer = @import("timer.zig");
 const io = @import("../../virt/io.zig");
-// const keyboard = @import("keyboard.zig");
-const log = @import("std").log;
+const std = @import("std");
+const log = std.log;
 
 /// host vector of IRQ0; IRQ n arrives at `user_intr_base + n`
 pub const user_intr_base: u8 = 0x20;
@@ -14,17 +14,17 @@ const pic_slave_offset: u8 = user_intr_base + 8;
 
 const pic1: u16 = 0x20; // IO base address for master PIC
 const pic2: u16 = 0xA0; // IO base address for slave PIC
-const pic1_command: u16 = pic1;
-const pic1_data: u16 = pic1 + 1;
-const pic2_command: u16 = pic2;
-const pic2_data: u16 = pic2 + 1;
+pub const pic1_command: u16 = pic1;
+pub const pic1_data: u16 = pic1 + 1;
+pub const pic2_command: u16 = pic2;
+pub const pic2_data: u16 = pic2 + 1;
 const pic_eoi: u16 = 0x20; // End-of-interrupt command code
 
-const icw1_icw4: u16 = 0x01; // Indicates that ICW4 will be present
+pub const icw1_icw4: u16 = 0x01; // Indicates that ICW4 will be present
 const icw1_single: u16 = 0x02; // Single (cascade) mode
 const icw1_interval4: u16 = 0x04; // Call address interval 4 (8)
 const icw1_level: u16 = 0x08; // Level triggered (edge) mode
-const icw1_init: u16 = 0x10; // Initialization - required!
+pub const icw1_init: u16 = 0x10; // Initialization - required!
 
 const icw4_8086: u16 = 0x01; // 8086/88 (MCS-80/85) mode
 const icw4_auto: u16 = 0x02; // Auto (normal) EOI
@@ -34,16 +34,16 @@ const icw4_sfnm: u16 = 0x10; // Special fully nested (not)
 
 pub const cascade_irq: u16 = 2;
 
-/// IRQs handled since the last `takeReceived`.
-/// bitset, bit n -> IRQ n
+pub const IrqSet = std.bit_set.IntegerBitSet(16);
+
+/// IRQs handled since the last `takeReceived`, an `IrqSet`'s mask
 var received: u16 = 0;
 
-/// returns the IRQs handled since the last call, and forgets them
-pub fn takeReceived() u16 {
-    return @atomicRmw(u16, &received, .Xchg, 0, .seq_cst);
+/// forgets the IRQs it returns
+pub fn takeReceived() IrqSet {
+    return .{ .mask = @atomicRmw(u16, &received, .Xchg, 0, .seq_cst) };
 }
 
-/// sets the corresponding bit in `received` for the given irq
 fn setReceived(irq: u4) void {
     _ = @atomicRmw(u16, &received, .Or, @as(u16, 1) << irq, .seq_cst);
 }
@@ -96,7 +96,6 @@ export fn irqHandler(cpu_state: *cpuState) callconv(.c) void {
     if (irq != io.input_irq and irq != io.console_irq) setReceived(irq);
     switch (irq) {
         0 => timer.callback(),
-        // 1 => keyboard.callback(),
         io.input_irq => io.receiveInput(),
         io.console_irq => io.receiveConsoleInput(),
         else => {

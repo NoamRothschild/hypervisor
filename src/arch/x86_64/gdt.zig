@@ -82,14 +82,14 @@ pub fn getSegmentDescriptor(selector: u16, gdt_base: usize) *const SegmentDescri
 
 var tss_entry: Tss = .{};
 pub const Tss = extern struct {
-    rsvd: u32 align(16) = 0,
+    _rsvd: u32 align(16) = 0,
     rsp0: u64 = 0,
     rsp1: u64 = 0,
     rsp2: u64 = 0,
-    rsvd1: u64 = 0,
+    _rsvd1: u64 = 0,
     ist: [7]u64 = .{0} ** 7,
-    rsvd2: u64 = 0,
-    rsvd3: u16 = 0,
+    _rsvd2: u64 = 0,
+    _rsvd3: u16 = 0,
     iomap_base: u16 = @sizeOf(Tss),
 };
 

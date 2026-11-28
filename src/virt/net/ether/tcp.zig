@@ -19,7 +19,7 @@ pub const Tcp = extern struct {
     pub const OffFlags = packed struct(u16) {
         // byte 12
         ns: bool,
-        reserved: u3,
+        _rsvd: u3,
         /// header length in 32-bit words, options included
         data_off: u4,
         // byte 13

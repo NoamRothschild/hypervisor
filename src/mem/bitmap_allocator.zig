@@ -19,8 +19,7 @@ pub fn BitmapAllocator(comptime size: usize) type {
 
         backing: Allocator,
         base: PhysAddr,
-        /// set - free block, clear - used / unusable block
-        avail: std.DynamicBitSetUnmanaged,
+        free_blocks: std.DynamicBitSetUnmanaged,
 
         /// Manages every whole block of `[base, base + len)`; `base` must be block aligned.
         pub fn init(backing: Allocator, base: PhysAddr, len: usize, initial: State) Allocator.Error!Self {
@@ -29,11 +28,11 @@ pub fn BitmapAllocator(comptime size: usize) type {
                 .free => try .initFull(backing, len / block_size),
                 .used => try .initEmpty(backing, len / block_size),
             };
-            return .{ .backing = backing, .base = base, .avail = avail };
+            return .{ .backing = backing, .base = base, .free_blocks = avail };
         }
 
         pub fn deinit(self: *Self) void {
-            self.avail.deinit(self.backing);
+            self.free_blocks.deinit(self.backing);
         }
 
         /// Marks free every block lying entirely inside `[addr, addr + len)`.
@@ -54,11 +53,11 @@ pub fn BitmapAllocator(comptime size: usize) type {
         pub fn allocAligned(self: *Self, count: usize, alignment: Alignment) Allocator.Error!PhysAddr {
             std.debug.assert(count > 0);
             var start = self.alignedIndex(0, alignment);
-            while (start + count <= self.avail.capacity()) {
+            while (start + count <= self.free_blocks.capacity()) {
                 start = for (start..start + count) |i| {
-                    if (!self.avail.isSet(i)) break self.alignedIndex(i + 1, alignment);
+                    if (!self.free_blocks.isSet(i)) break self.alignedIndex(i + 1, alignment);
                 } else {
-                    self.avail.setRangeValue(.{ .start = start, .end = start + count }, false);
+                    self.free_blocks.setRangeValue(.{ .start = start, .end = start + count }, false);
                     return self.addrOf(start);
                 };
             }
@@ -68,12 +67,12 @@ pub fn BitmapAllocator(comptime size: usize) type {
         pub fn free(self: *Self, addr: PhysAddr, count: usize) void {
             std.debug.assert(addr % block_size == 0);
             const first = self.indexOf(addr);
-            for (first..first + count) |i| std.debug.assert(!self.avail.isSet(i)); // double free
-            self.avail.setRangeValue(.{ .start = first, .end = first + count }, true);
+            for (first..first + count) |i| std.debug.assert(!self.free_blocks.isSet(i)); // double free
+            self.free_blocks.setRangeValue(.{ .start = first, .end = first + count }, true);
         }
 
         pub fn availBlocks(self: *const Self) usize {
-            return self.avail.count();
+            return self.free_blocks.count();
         }
 
         /// Hands out HHDM-mapped slices, each rounded up to whole blocks.
@@ -87,7 +86,7 @@ pub fn BitmapAllocator(comptime size: usize) type {
         }
 
         fn end(self: *const Self) PhysAddr {
-            return self.addrOf(self.avail.capacity());
+            return self.addrOf(self.free_blocks.capacity());
         }
 
         fn addrOf(self: *const Self, index: usize) PhysAddr {
@@ -112,7 +111,7 @@ pub fn BitmapAllocator(comptime size: usize) type {
                 .used => .{ std.mem.alignBackward(u64, lo, block_size), std.mem.alignForward(u64, hi, block_size) },
             };
             if (start < stop)
-                self.avail.setRangeValue(.{ .start = self.indexOf(start), .end = self.indexOf(stop) }, state == .free);
+                self.free_blocks.setRangeValue(.{ .start = self.indexOf(start), .end = self.indexOf(stop) }, state == .free);
         }
 
         fn blocksFor(len: usize) usize {

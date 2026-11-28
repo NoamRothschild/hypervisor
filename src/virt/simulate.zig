@@ -60,7 +60,7 @@ pub fn rdmsr(vcpu: *Vcpu) error{Aborted}!void {
         .FS_BASE => vmread(.GUEST_FS_BASE),
         .GS_BASE => vmread(.GUEST_GS_BASE),
         .IA32_MISC_ENABLE => blk: {
-            var val: msr.IA32_MISC_ENABLE = @bitCast(msr.rdmsr(.IA32_MISC_ENABLE));
+            var val = msr.rdmsrAs(msr.IA32_MISC_ENABLE, .IA32_MISC_ENABLE);
             // cpuid is passed through, so all leaves are reachable
             val.limit_cpuid_maxval = 0;
             // the guest brings up long mode with NX

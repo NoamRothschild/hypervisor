@@ -1,6 +1,7 @@
 const std = @import("std");
 const KAlloc = @import("../mem/allocator.zig").KAlloc;
 const HostPhys = @import("../mem/address.zig").HostPhys;
+const bits = @import("bits.zig");
 
 pub inline fn rdmsr(msr_id: All) u64 {
     var low: u32 = undefined;
@@ -14,9 +15,15 @@ pub inline fn rdmsr(msr_id: All) u64 {
     return (@as(u64, high) << 32) | low;
 }
 
-pub inline fn wrmsr(msr_id: All, value: u64) void {
-    const low: u32 = @truncate(value);
-    const high: u32 = @truncate(value >> 32);
+pub inline fn rdmsrAs(comptime T: type, msr_id: All) T {
+    return bits.fromU64(T, rdmsr(msr_id));
+}
+
+/// writes the bits of `value`, whatever its type
+pub inline fn wrmsr(msr_id: All, value: anytype) void {
+    const raw = bits.toU64(value);
+    const low: u32 = @truncate(raw);
+    const high: u32 = @truncate(raw >> 32);
 
     asm volatile ("wrmsr"
         :
@@ -120,17 +127,15 @@ pub fn isMcBankMsr(id: u32) bool {
 }
 
 pub const MsrArea = struct {
-    /// max entries in a 4KB page
-    const max_entries = 512;
+    const max_entries = 4096 / @sizeOf(Entry);
 
     pub const Entry = packed struct(u128) {
         index: u32,
-        rsvd: u32 = 0,
+        _rsvd: u32 = 0,
         data: u64,
     };
 
     entries: []Entry,
-    /// number of registered MSR entries
     registered_entries: usize = 0,
 
     pub fn init(alloc: *KAlloc) error{OutOfMemory}!MsrArea {
@@ -182,32 +187,32 @@ pub const MsrArea = struct {
 pub const IA32_MISC_ENABLE = packed struct(u64) {
     /// Fast-strings (REP MOVS/STOS) enable.
     fast_strings: u1,
-    rsvd1: u2 = 0,
+    _rsvd1: u2 = 0,
     /// Automatic thermal control circuit enable.
     automatic_thermal_control: u1,
-    rsvd2: u3 = 0,
+    _rsvd2: u3 = 0,
     /// Performance monitoring is available. (read-only)
     perfmon_available: u1,
-    rsvd3: u3 = 0,
+    _rsvd3: u3 = 0,
     /// Branch trace storage is *not* available. (read-only)
     bts_unavailable: u1,
     /// Precise event based sampling is *not* available. (read-only)
     pebs_unavailable: u1,
-    rsvd4: u3 = 0,
+    _rsvd4: u3 = 0,
     /// Enhanced Intel SpeedStep technology enable.
     enhanced_speedstep: u1,
-    rsvd5: u1 = 0,
+    _rsvd5: u1 = 0,
     /// MONITOR/MWAIT enable. Mirrored by CPUID.01H:ECX[3].
     enable_monitor_fsm: u1,
-    rsvd6: u3 = 0,
+    _rsvd6: u3 = 0,
     /// Report only leaves up to 2 from CPUID's basic leaves.
     limit_cpuid_maxval: u1,
     /// xTPR messages disable.
     xtpr_message_disable: u1,
-    rsvd7: u10 = 0,
+    _rsvd7: u10 = 0,
     /// Execute disable bit (`EFER.NXE`) unavailable.
     xd_bit_disable: u1,
-    rsvd8: u29 = 0,
+    _rsvd8: u29 = 0,
 };
 
 pub const IA32_FEATURE_CONTROL = packed struct(u64) {
@@ -217,29 +222,27 @@ pub const IA32_FEATURE_CONTROL = packed struct(u64) {
     enable_smx: u1,
     /// Enables VMXON outside SMX operation (Standard VT-x).
     enable_vmxon: u1,
-    rsvd1: u5,
+    _rsvd1: u5,
     /// Bits 8-14: SENTER local function parameter control options.
     senter_parameter_controls: u7,
     /// SENTER global enable bit.
     senter_global_enable: u1,
-    rsvd2: u1,
+    _rsvd2: u1,
     /// SGX Launch Control Enable.
     sgx_launch_control: u1,
-    rsvd3: u2,
+    _rsvd3: u2,
     /// Local Machine Check Exception (LMCE) Enable.
     lmce_on: u1,
-    rsvd4: u43,
+    _rsvd4: u43,
 };
 
 /// IA32_EFER MSR.
 pub const Efer = packed struct(u64) {
     /// System call extensions.
     sce: bool,
-    /// ReservedZ.
-    reserved1: u7 = 0,
+    _rsvd1: u7 = 0,
     /// Long mode enable.
     lme: bool,
-    ///
     ignored: bool,
     /// Long mode active.
     lma: bool,
@@ -253,27 +256,26 @@ pub const Efer = packed struct(u64) {
     ffxsr: bool,
     /// Translation cache extension.
     tce: bool,
-    /// ReservedZ.
-    reserved2: u48 = 0,
+    _rsvd2: u48 = 0,
 };
 
 /// Reports which EPT and VPID capabilities the processor supports.
 /// Only meaningful when the secondary controls allow EPT or VPID.
 pub const IA32_VMX_EPT_VPID_CAP = packed struct(u64) {
     execute_only: u1,
-    rsvd1: u5,
+    _rsvd1: u5,
     page_walk_length_4: u1,
     page_walk_length_5: u1,
     /// EPT paging structures may be Uncacheable (EPTP memory type 0).
     memory_type_uc: u1,
-    rsvd2: u5,
+    _rsvd2: u5,
     memory_type_wb: u1,
-    rsvd3: u1,
+    _rsvd3: u1,
     /// EPT PDEs may map a 2MB page (page_size bit set).
     pages_2mb: u1,
     /// EPT PDPTEs may map a 1GB page (page_size bit set).
     pages_1gb: u1,
-    rsvd4: u2,
+    _rsvd4: u2,
     /// The INVEPT instruction is supported.
     invept: u1,
     dirty_access_flags: u1,
@@ -281,15 +283,15 @@ pub const IA32_VMX_EPT_VPID_CAP = packed struct(u64) {
     advanced_ept_violation_info: u1,
     /// Supervisor shadow-stack control is supported.
     supervisor_shadow_stack: u1,
-    rsvd5: u1,
+    _rsvd5: u1,
     /// INVEPT type 1 (single-context) is supported.
     invept_single_context: u1,
     /// INVEPT type 2 (all-context) is supported.
     invept_all_context: u1,
-    rsvd6: u5,
+    _rsvd6: u5,
     /// The INVVPID instruction is supported.
     invvpid: u1,
-    rsvd7: u7,
+    _rsvd7: u7,
     /// INVVPID type 0 (individual-address) is supported.
     invvpid_individual_addr: u1,
     /// INVVPID type 1 (single-context) is supported.
@@ -298,22 +300,22 @@ pub const IA32_VMX_EPT_VPID_CAP = packed struct(u64) {
     invvpid_all_context: u1,
     /// INVVPID type 3 (single-context-retaining-globals) is supported.
     invvpid_single_context_retaining_globals: u1,
-    rsvd8: u4,
+    _rsvd8: u4,
     /// Maximum HLAT prefix size, in paging-structure entries.
     max_hlat_prefix_size: u6,
-    rsvd9: u10,
+    _rsvd9: u10,
 };
 
 pub const IA32_APIC_BASE = packed struct(u64) {
-    rsvd0: u8 = 0,
+    _rsvd0: u8 = 0,
     /// bootstrap processor
     bsp: bool,
-    rsvd1: u1 = 0,
+    _rsvd1: u1 = 0,
     /// EXTD
     x2apic_enable: bool,
     /// EN
     apic_global_enable: bool,
     /// APIC base address >> 12; width = MAXPHYADDR-12, upper bits reserved
     base_page: u24,
-    rsvd2: u28 = 0,
+    _rsvd2: u28 = 0,
 };

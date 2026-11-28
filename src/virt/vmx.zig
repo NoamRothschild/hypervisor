@@ -12,6 +12,8 @@ const io = @import("io.zig");
 const virtio = @import("net/virtio.zig");
 const net_group = @import("net/group.zig");
 const virtio_mmio = @import("net/virtio_mmio.zig");
+const pic_hw = @import("../arch/x86_64/pic.zig");
+const bits = @import("bits.zig");
 const rdmsr = msr.rdmsr;
 const wrmsr = msr.wrmsr;
 
@@ -22,11 +24,11 @@ pub inline fn supportsVirtualization() bool {
     if (debug.getFeatures().vmx != 1)
         return false;
 
-    var fc_msr: msr.IA32_FEATURE_CONTROL = @bitCast(rdmsr(.IA32_FEATURE_CONTROL));
+    var fc_msr = msr.rdmsrAs(msr.IA32_FEATURE_CONTROL, .IA32_FEATURE_CONTROL);
     if (fc_msr.lock == 0) {
         fc_msr.lock = 1;
         fc_msr.enable_vmxon = 1;
-        wrmsr(.IA32_FEATURE_CONTROL, @bitCast(fc_msr));
+        wrmsr(.IA32_FEATURE_CONTROL, fc_msr);
     } else if (fc_msr.enable_vmxon == 0) {
         std.log.err("VMX locked off in BIOS", .{});
         return false;
@@ -61,13 +63,11 @@ pub fn enableOperation() void {
 }
 
 pub const VMState = struct {
-    /// guest-physical addr of the guest's own PML4
     guest_cr3: ept.GuestPhys,
     /// total guest RAM, identity-mapped from guest-physical 0
     guest_ram_block_count: u64,
-    /// msr bitmap virt addr, shared by the VMCS of every vcpu
+    /// shared by the VMCS of every vcpu
     msr_bitmap: *[4096]u8,
-    /// msr bitmap phys addr
     msr_bitmap_phys: ept.HostPhys,
     /// io bitmaps, shared by the VMCS of every vcpu
     io_bitmap: struct {
@@ -102,11 +102,10 @@ pub const VMState = struct {
     pic: io.Pic,
     /// the virtio-net device, at `virtio_mmio.base`
     virtio_net: virtio.NetDevice,
-    /// host IRQs not yet injected into the guest, bit n is IRQ n. filled from `pic.takeReceived`.
-    pending_irq: u16,
+    /// not yet injected into the guest
+    pending_irq: pic_hw.IrqSet,
 
     pub const VMConfig = struct {
-        /// index of the guest, see `VMState.id`
         id: u8,
         net_group: u8,
         os: enum { linux, windows } = .linux,
@@ -156,7 +155,7 @@ pub const VMState = struct {
         self.serial = .{};
         self.pic = .init;
         self.virtio_net = .init(self.mac, try mem_allocator.kalloc.create(virtio.Backlog));
-        self.pending_irq = 0;
+        self.pending_irq = .initEmpty();
 
         self.cpus = try mem_allocator.kalloc.alloc(Vcpu, config.vcpu_count);
         for (self.cpus, 0..) |*vcpu, i| {
@@ -171,7 +170,6 @@ pub const VMState = struct {
         }
     }
 
-    /// stops every vcpu for good, the scheduler never enters them again
     pub fn stop(self: *VMState) void {
         for (self.cpus) |*vcpu| vcpu.state = .stopped;
     }
@@ -203,11 +201,15 @@ pub fn vmread(field: SelectorField) u64 {
     return ret;
 }
 
-/// calls vmwrite for the given selector with the given value
-pub inline fn vmwrite(selector: SelectorField, value: u64) void {
+pub fn vmreadAs(comptime T: type, field: SelectorField) T {
+    return bits.fromU64(T, vmread(field));
+}
+
+/// writes the bits of `value`, whatever its type
+pub inline fn vmwrite(selector: SelectorField, value: anytype) void {
     asm volatile ("vmwrite %rbx, %rax"
         :
-        : [value] "{rbx}" (value),
+        : [value] "{rbx}" (bits.toU64(value)),
           [selector] "{rax}" (@intFromEnum(selector)),
         : .{ .rbx = true, .rax = true });
 }
@@ -234,29 +236,18 @@ pub const ExitQualification = packed union(u64) {
     io: Io,
 
     pub const Io = packed struct(u64) {
-        /// Size of access.
         size: Size,
-        /// Direction of the attempted access.
         direction: Direction,
-        /// String instruction.
         string: bool,
-        /// Rep prefix.
         rep: bool,
-        /// Operand encoding.
         operand_encoding: OperandEncoding,
-        /// Not used.
-        rsvd2: u9,
-        /// Port number.
+        _rsvd2: u9,
         port: u16,
-        /// Not used.
-        rsvd3: u32,
+        _rsvd3: u32,
 
         const Size = enum(u3) {
-            /// Byte.
             byte = 0,
-            /// Word.
             word = 1,
-            /// Dword.
             dword = 3,
         };
 
@@ -265,10 +256,9 @@ pub const ExitQualification = packed union(u64) {
             in = 1,
         };
 
+        /// where the port number comes from
         const OperandEncoding = enum(u1) {
-            /// I/O instruction uses DX register as port number.
             dx = 0,
-            /// I/O instruction uses immediate value as port number.
             imm = 1,
         };
     };
@@ -277,11 +267,11 @@ pub const ExitQualification = packed union(u64) {
         index: u4,
         access_type: AccessType,
         lmsw_type: LmswOperandType,
-        rsvd1: u1,
+        _rsvd1: u1,
         reg: Register,
-        rsvd2: u4,
+        _rsvd2: u4,
         lmsw_source: u16,
-        rsvd3: u32,
+        _rsvd3: u32,
 
         const AccessType = enum(u2) {
             mov_to = 0,
@@ -320,7 +310,6 @@ pub const ExitQualification = packed union(u64) {
             }
         }
 
-        /// reads the reg indicated by the `Register` field
         pub fn getVal(self: @This(), vcpu: *Vcpu) u64 {
             return switch (self.reg) {
                 .rsp => vmread(.GUEST_RSP),
@@ -338,7 +327,7 @@ pub const EntryIntrInfo = packed struct(u32) {
     type: Type,
     /// deliver `VM_ENTRY_EXCEPTION_ERROR_CODE` with the event
     ec_available: bool,
-    rsvd: u19 = 0,
+    _rsvd: u19 = 0,
     valid: bool,
 
     pub const Type = enum(u3) {

@@ -8,32 +8,23 @@ const tsc = @import("../arch/x86_64/tsc.zig");
 pub const hypervisor_sig = "NoamRTD HV\x00\x00";
 
 pub const Leaf = enum(u32) {
-    /// Maximum input value for basic CPUID.
     maximum_input = 0x0,
-    /// Version and feature information.
     vers_and_feat_info = 0x1,
-    /// Thermal and power management.
     thermal_power = 0x6,
-    /// Structured extended feature enumeration.
-    /// Output depends on the value of ECX.
+    /// output depends on ECX
     ext_feature = 0x7,
-    /// Processor extended state enumeration.
-    /// Output depends on the ECX input value.
+    /// output depends on ECX
     ext_enumeration = 0xD,
     /// TSC / core crystal clock ratio, and the crystal's frequency.
     tsc_crystal = 0x15,
-    /// Maximum input value for extended function CPUID information.
     ext_func = 0x80000000,
-    /// EAX: Extended processor signature and feature bits.
     ext_proc_signature = 0x80000001,
     /// Advanced power management, EDX bit 8 is the invariant TSC.
     ext_power = 0x80000007,
     /// Hypervisor vendor signature, our own and never the host's.
     hypervisor = 0x40000000,
-    /// Unimplemented
     _,
 
-    /// Convert u64 to Leaf.
     pub fn from(eax: u32) Leaf {
         return @enumFromInt(eax);
     }
@@ -62,7 +53,7 @@ pub const ExtFeatureEbx0 = packed struct(u32) {
     adx: u1 = 0,
     smap: u1 = 0,
     avx512ifma: u1 = 0,
-    _reserved1: u1 = 0,
+    _rsvd1: u1 = 0,
     clflushopt: u1 = 0,
     clwb: u1 = 0,
     pt: u1 = 0,
@@ -106,7 +97,7 @@ const ext_feature0_ebx = ExtFeatureEbx0{
     .smap = 1,
 };
 
-/// calls cpuid on the host with given params
+/// cpuid on the host
 fn rawCpuid(leaf: u32, subleaf: u32) struct { eax: u32, ebx: u32, ecx: u32, edx: u32 } {
     var eax: u32 = undefined;
     var ebx: u32 = undefined;
@@ -143,7 +134,8 @@ pub fn cpuid(vcpu: *Vcpu) error{Aborted}!void {
     switch (Leaf.from(leaf)) {
         .maximum_input => {
             const vendor = "GenuineIntel".*;
-            guest_regs.eax().* = 0x20; // maximum input value for basic CPUID.
+            const max_basic_leaf = 0x20;
+            guest_regs.eax().* = max_basic_leaf;
             guest_regs.ebx().* = std.mem.readInt(u32, vendor[0..4], .little);
             guest_regs.ecx().* = std.mem.readInt(u32, vendor[8..12], .little);
             guest_regs.edx().* = std.mem.readInt(u32, vendor[4..8], .little);
@@ -162,7 +154,7 @@ pub fn cpuid(vcpu: *Vcpu) error{Aborted}!void {
             guest_regs.edx().* = @truncate(@as(u64, @bitCast(features)) >> 32);
         },
         .ext_func => {
-            guest_regs.eax().* = 0x8000_0007; // maximum input value for extended function CPUID.
+            guest_regs.eax().* = @intFromEnum(Leaf.ext_power); // the highest extended leaf
             guest_regs.ebx().* = 0; // reserved
             guest_regs.ecx().* = 0; // reserved
             guest_regs.edx().* = 0; // reserved
@@ -181,7 +173,7 @@ pub fn cpuid(vcpu: *Vcpu) error{Aborted}!void {
             guest_regs.edx().* = invariant_tsc;
         },
         .hypervisor => {
-            guest_regs.eax().* = 0x40000000; // maximum input value for hypervisor leaves.
+            guest_regs.eax().* = @intFromEnum(Leaf.hypervisor); // the highest hypervisor leaf
             guest_regs.ebx().* = std.mem.readInt(u32, hypervisor_sig[0..4], .little);
             guest_regs.ecx().* = std.mem.readInt(u32, hypervisor_sig[4..8], .little);
             guest_regs.edx().* = std.mem.readInt(u32, hypervisor_sig[8..12], .little);

@@ -15,30 +15,24 @@ const Vcpu = @import("vcpu.zig").Vcpu;
 /// and it time-shares the vcpus it was given (`add`) between them.
 pub const Pcpu = struct {
     vmxon_region: ept.HostPhys,
-    /// the vcpu whose VMCS is current on this core (`vmptrld`), null before the first `load`
     current: ?*Vcpu,
-    /// the vcpus this core runs, `vcpus[0..vcpu_count]`
     vcpus: [max_vcpus]*Vcpu,
     vcpu_count: usize,
-    /// round-robin position, where `pickNext` looks for a vcpu first
-    next: usize,
-    /// when the running vcpu has to make way for another runnable one
+    round_robin_next: usize,
     slice_end_tsc: u64,
     /// the VMX-preemption timer counts down once every 2^shift TSC cycles (IA32_VMX_MISC[4:0])
     preemption_timer_shift: u5,
 
-    /// the pcpu inside `run`, `io.receiveInput` looks for the guests among its vcpus
     pub var running: ?*Pcpu = null;
 
     pub const max_vcpus = 16;
-    /// how long a vcpu runs before another runnable one gets its turn
     const slice_ms = 1;
 
     /// enters VMX operation on the calling core
     pub fn init(self: *Pcpu) !void {
         self.current = null;
         self.vcpu_count = 0;
-        self.next = 0;
+        self.round_robin_next = 0;
         self.slice_end_tsc = 0;
         self.preemption_timer_shift = @truncate(msr.rdmsr(.IA32_VMX_MISC));
 
@@ -54,15 +48,17 @@ pub const Pcpu = struct {
         std.log.info("VMXON succeeded\n", .{});
     }
 
-    /// makes this core run `vcpu`, from the next `run` on
     pub fn add(self: *Pcpu, vcpu: *Vcpu) error{TooManyVcpus}!void {
         if (self.vcpu_count == max_vcpus) return error.TooManyVcpus;
         self.vcpus[self.vcpu_count] = vcpu;
         self.vcpu_count += 1;
     }
 
-    /// makes `vcpu`'s VMCS the current one, every vmread and vmwrite goes to it,
-    /// and swaps the guest state the cpu holds outside the VMCS (`Vcpu.fpu`) to it.
+    pub fn allVcpus(self: *Pcpu) []*Vcpu {
+        return self.vcpus[0..self.vcpu_count];
+    }
+
+    /// also swaps the guest state the cpu holds outside the VMCS (`Vcpu.fpu`) to `vcpu`.
     pub fn load(self: *Pcpu, vcpu: *Vcpu) !void {
         if (self.current == vcpu) return;
         // errors are logged inside
@@ -102,18 +98,15 @@ pub const Pcpu = struct {
 
     /// The vcpu to enter next: one whose LAPIC timer is overdue, so its interrupt
     /// isn't late by a whole slice, then the current one until its slice ends, then
-    /// the next runnable one round-robin. null when no vcpu is runnable.
+    /// the next runnable one round-robin.
     ///
     /// only a round-robin pick starts a new slice. an overdue vcpu runs in what is
     /// left of the current one: two vcpus whose timers keep expiring while the other
     /// runs would otherwise hand slices back and forth, and starve the rest.
-    ///
-    /// halted vcpus are woken first (`Vcpu.wakeIfPending`), one whose timer is due
-    /// counts as overdue then.
     fn pickNext(self: *Pcpu) ?*Vcpu {
         const now = tsc.read();
         self.deliverHostIrqs();
-        for (self.vcpus[0..self.vcpu_count]) |vcpu| vcpu.wakeIfPending(now);
+        for (self.allVcpus()) |vcpu| vcpu.wakeIfPending(now);
 
         if (self.overdue(now)) |vcpu| return vcpu;
         if (self.current) |cur| {
@@ -121,25 +114,24 @@ pub const Pcpu = struct {
                 return cur;
         }
 
-        const vcpus = self.vcpus[0..self.vcpu_count];
+        const vcpus = self.allVcpus();
         for (0..vcpus.len) |i| {
-            const idx = (self.next + i) % vcpus.len;
+            const idx = (self.round_robin_next + i) % vcpus.len;
             const vcpu = vcpus[idx];
             if (vcpu.state != .runnable) continue;
 
-            self.next = (idx + 1) % vcpus.len;
+            self.round_robin_next = (idx + 1) % vcpus.len;
             self.slice_end_tsc = now + tsc.hz * slice_ms / 1000;
             return vcpu;
         }
         return null;
     }
 
-    /// A runnable vcpu, other than the current one, whose LAPIC timer expired by `now`.
-    /// entering it fires the timer (`Vcpu.prepareEntry`) and moves the deadline on.
+    /// entering the vcpu fires the timer (`Vcpu.prepareEntry`) and moves the deadline on.
     fn overdue(self: *Pcpu, now: u64) ?*Vcpu {
-        for (self.vcpus[0..self.vcpu_count]) |vcpu| {
+        for (self.allVcpus()) |vcpu| {
             if (vcpu == self.current or vcpu.state != .runnable) continue;
-            const deadline = lapic.timerDeadline(vcpu) orelse continue;
+            const deadline = vcpu.lapic_timer_deadline_tsc orelse continue;
             if (deadline <= now) return vcpu;
         }
         return null;
@@ -150,42 +142,38 @@ pub const Pcpu = struct {
     /// counting it would arm the preemption timer to 0, which exits before the
     /// current vcpu runs a single instruction. `pickNext` switches to that vcpu at
     /// the next exit instead.
-    ///
-    /// a halted vcpu's timer counts too, it wakes the vcpu (`pickNext`).
     fn nextDeadline(self: *Pcpu, now: u64) ?u64 {
         var earliest: ?u64 = null;
-        for (self.vcpus[0..self.vcpu_count]) |vcpu| {
+        for (self.allVcpus()) |vcpu| {
             if (vcpu.state != .runnable and vcpu.state != .halted) continue;
-            const deadline = lapic.timerDeadline(vcpu) orelse continue;
+            const deadline = vcpu.lapic_timer_deadline_tsc orelse continue;
             if (vcpu != self.current and deadline <= now) continue;
             if (earliest == null or deadline < earliest.?) earliest = deadline;
         }
         return earliest;
     }
 
-    /// whether a vcpu other than the current one waits to run
     fn othersRunnable(self: *Pcpu) bool {
-        for (self.vcpus[0..self.vcpu_count]) |vcpu| {
+        for (self.allVcpus()) |vcpu| {
             if (vcpu != self.current and vcpu.state == .runnable) return true;
         }
         return false;
     }
 
-    /// whether a vcpu waits in `hlt` for an interrupt, which may still wake it
     fn anyHalted(self: *Pcpu) bool {
-        for (self.vcpus[0..self.vcpu_count]) |vcpu| {
+        for (self.allVcpus()) |vcpu| {
             if (vcpu.state == .halted) return true;
         }
         return false;
     }
 
-    /// Hands the IRQs the host took since the last call to every VM on this core.
-    /// the PIT is passed through (`io.zig`), so each guest gets its ticks, not only
-    /// whichever runs next: that one may be busy while another is halted waiting for one.
+    /// Every VM on this core gets every host IRQ: the PIT is passed through (`io.zig`),
+    /// so each guest gets its ticks, not only whichever runs next: that one may be busy
+    /// while another is halted waiting for one.
     fn deliverHostIrqs(self: *Pcpu) void {
         const received = pic_hw.takeReceived();
-        if (received == 0) return;
-        for (self.vcpus[0..self.vcpu_count]) |vcpu| vcpu.vm.pending_irq |= received;
+        if (received.count() == 0) return;
+        for (self.allVcpus()) |vcpu| vcpu.vm.pending_irq.setUnion(received);
     }
 
     /// Lets the host take an IRQ (COM input, the PIT), while every vcpu is halted.
@@ -195,8 +183,6 @@ pub const Pcpu = struct {
         asm volatile ("sti; pause; cli");
     }
 
-    /// Makes the current vcpu exit by the next LAPIC timer expiry of any vcpu (so
-    /// it's delivered on time), or by the end of its slice when another vcpu waits.
     fn armPreemptionTimer(self: *Pcpu) void {
         const now = tsc.read();
         var until: ?u64 = self.nextDeadline(now);
@@ -240,7 +226,6 @@ pub const Pcpu = struct {
             : .{ .memory = true });
     }
 
-    /// Prepares the VMXON region. `vmxon()` executes it.
     fn allocVmxonRegion(self: *Pcpu) !void {
         const vmxon_page = try mem_allocator.kalloc.allocPage();
         const vmxon_region_phys = hhdm.physOf(vmxon_page);
@@ -253,7 +238,6 @@ pub const Pcpu = struct {
         self.vmxon_region = vmxon_region_phys;
     }
 
-    /// executes VMXON with this core's region, entering VMX operation.
     fn vmxon(self: *Pcpu) !void {
         // carry flag result
         var failed: u8 = undefined;

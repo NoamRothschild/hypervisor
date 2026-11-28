@@ -1,5 +1,4 @@
 const PhysAddr = @import("../../mem/address.zig").HostPhys;
-// This allows a processor to map 48-bit virtual addresses to 52-bit physical addresses.
 
 pub const PML4E = packed struct(u64) {
     p: u1,
@@ -9,12 +8,11 @@ pub const PML4E = packed struct(u64) {
     pcd: u1,
     a: u1 = 0,
     avl1: u1 = 0,
-    rsvd: u1 = 0,
+    _rsvd: u1 = 0,
     avl2: u4 = 0,
     /// this is phys addr truncated (physical >> 12)
     /// stores the addr of a PDPT
     phys_addr: u40,
-    // rsvd: u0 = 0
     avl3: u11 = 0,
     xd: u1,
 
@@ -36,7 +34,6 @@ pub const PML4E = packed struct(u64) {
         return entry;
     }
 
-    // NOTE: idk if I like this or not yet
     pub inline fn present(self: *const @This()) linksection(".text.boot") bool {
         return self.p != 0;
     }
@@ -64,7 +61,6 @@ pub const PDPTE = packed union(u64) {
         /// this is phys addr truncated (physical >> 12)
         /// stores the addr of a PD
         phys_addr: u40,
-        // rsvd: u0 = 0
         avl3: u11 = 0,
         xd: u1,
 
@@ -96,7 +92,7 @@ pub const PDPTE = packed union(u64) {
         g: u1,
         avl1: u3 = 0,
         pat: u1,
-        rsvd: u17 = 0,
+        _rsvd: u17 = 0,
         /// this is phys addr truncated (physical >> 30)
         /// stores the physical addr in RAM
         phys_addr: u22,
@@ -138,7 +134,6 @@ pub const PDPTE = packed union(u64) {
         return entry;
     }
 
-    // NOTE: idk if I like this or not yet
     pub inline fn present(self: *const @This()) linksection(".text.boot") bool {
         return self.PD.p != 0;
     }
@@ -169,7 +164,6 @@ pub const PDE = packed union(u64) {
         /// this is phys addr truncated (physical >> 12)
         /// stores the addr of a PT
         phys_addr: u40,
-        // rsvd: u0 = 0
         avl3: u11 = 0,
         xd: u1,
 
@@ -201,11 +195,10 @@ pub const PDE = packed union(u64) {
         g: u1,
         avl1: u3 = 0,
         pat: u1,
-        rsvd: u8 = 0,
+        _rsvd: u8 = 0,
         /// this is phys addr truncated (physical >> 21)
         /// stores the physical addr in RAM
         phys_addr: u31,
-        // rsvd: u0 = 0
         avl2: u7 = 0,
         pk: u4,
         xd: u1,
@@ -243,7 +236,6 @@ pub const PDE = packed union(u64) {
         return entry;
     }
 
-    // NOTE: idk if I like this or not yet
     pub inline fn present(self: *const @This()) linksection(".text.boot") bool {
         return self.PT.p != 0;
     }
@@ -299,7 +291,6 @@ pub const PTE = packed struct(u64) {
         return entry;
     }
 
-    // NOTE: idk if I like this or not yet
     pub inline fn present(self: *const @This()) linksection(".text.boot") bool {
         return self.p != 0;
     }
