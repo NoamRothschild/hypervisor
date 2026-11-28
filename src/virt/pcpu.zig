@@ -73,14 +73,20 @@ pub const Pcpu = struct {
         self.current = vcpu;
     }
 
-    /// Runs the vcpus until none of them is runnable anymore.
+    /// Runs the vcpus until none of them is runnable or halted anymore. while every
+    /// one that is left is halted, the core waits for an interrupt to wake one.
     pub fn run(self: *Pcpu) void {
         // IRQs from before the guests existed aren't theirs to receive
         _ = pic_hw.takeReceived();
         running = self;
         defer running = null;
 
-        while (self.pickNext()) |vcpu| {
+        while (true) {
+            const vcpu = self.pickNext() orelse {
+                if (!self.anyHalted()) break;
+                waitForInterrupt();
+                continue;
+            };
             self.load(vcpu) catch {
                 vcpu.state = .stopped;
                 continue;
@@ -101,8 +107,14 @@ pub const Pcpu = struct {
     /// only a round-robin pick starts a new slice. an overdue vcpu runs in what is
     /// left of the current one: two vcpus whose timers keep expiring while the other
     /// runs would otherwise hand slices back and forth, and starve the rest.
+    ///
+    /// halted vcpus are woken first (`Vcpu.wakeIfPending`), one whose timer is due
+    /// counts as overdue then.
     fn pickNext(self: *Pcpu) ?*Vcpu {
         const now = tsc.read();
+        self.deliverHostIrqs();
+        for (self.vcpus[0..self.vcpu_count]) |vcpu| vcpu.wakeIfPending(now);
+
         if (self.overdue(now)) |vcpu| return vcpu;
         if (self.current) |cur| {
             if (cur.state == .runnable and now < self.slice_end_tsc)
@@ -138,10 +150,12 @@ pub const Pcpu = struct {
     /// counting it would arm the preemption timer to 0, which exits before the
     /// current vcpu runs a single instruction. `pickNext` switches to that vcpu at
     /// the next exit instead.
+    ///
+    /// a halted vcpu's timer counts too, it wakes the vcpu (`pickNext`).
     fn nextDeadline(self: *Pcpu, now: u64) ?u64 {
         var earliest: ?u64 = null;
         for (self.vcpus[0..self.vcpu_count]) |vcpu| {
-            if (vcpu.state != .runnable) continue;
+            if (vcpu.state != .runnable and vcpu.state != .halted) continue;
             const deadline = lapic.timerDeadline(vcpu) orelse continue;
             if (vcpu != self.current and deadline <= now) continue;
             if (earliest == null or deadline < earliest.?) earliest = deadline;
@@ -155,6 +169,30 @@ pub const Pcpu = struct {
             if (vcpu != self.current and vcpu.state == .runnable) return true;
         }
         return false;
+    }
+
+    /// whether a vcpu waits in `hlt` for an interrupt, which may still wake it
+    fn anyHalted(self: *Pcpu) bool {
+        for (self.vcpus[0..self.vcpu_count]) |vcpu| {
+            if (vcpu.state == .halted) return true;
+        }
+        return false;
+    }
+
+    /// Hands the IRQs the host took since the last call to every VM on this core.
+    /// the PIT is passed through (`io.zig`), so each guest gets its ticks, not only
+    /// whichever runs next: that one may be busy while another is halted waiting for one.
+    fn deliverHostIrqs(self: *Pcpu) void {
+        const received = pic_hw.takeReceived();
+        if (received == 0) return;
+        for (self.vcpus[0..self.vcpu_count]) |vcpu| vcpu.vm.pending_irq |= received;
+    }
+
+    /// Lets the host take an IRQ (COM input, the PIT), while every vcpu is halted.
+    /// `pickNext` then hands it out, or wakes a vcpu whose LAPIC timer came due meanwhile.
+    /// no `hlt`: the host PIT only ticks every 20ms, which would make the LAPIC timers late.
+    fn waitForInterrupt() void {
+        asm volatile ("sti; pause; cli");
     }
 
     /// Makes the current vcpu exit by the next LAPIC timer expiry of any vcpu (so

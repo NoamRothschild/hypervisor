@@ -63,9 +63,11 @@ pub const Vcpu = struct {
         /// not started yet: an AP waits for another vcpu's INIT-SIPI-SIPI
         /// (`handleStartup`), the BSP for the guest OS loader (`start`). never entered
         wait_for_sipi,
-        /// entered whenever the scheduler picks it. a halted guest sleeps inside
-        /// VMX non-root (the HLT activity state), so it is still runnable
+        /// entered whenever the scheduler picks it
         runnable,
+        /// ran `hlt` with interrupts enabled: never entered, so it takes no cpu time,
+        /// until an interrupt is pending for it (`wakeIfPending`)
+        halted,
         /// stopped for good: aborted, faulted or shut down
         stopped,
     };
@@ -363,7 +365,7 @@ pub const Vcpu = struct {
             .external_interrupt => {
                 // no ack-on-exit, so the IRQ is still pending in the PIC, and IF is 0 after
                 // any VM-exit. open a window for the host to take it: `pic.irqHandler` records
-                // it and sends the EOI, `prepareEntry` picks it up.
+                // it and sends the EOI, `Pcpu.pickNext` hands it to the guests.
                 asm volatile ("sti; nop; cli");
                 return .resume_at_rip;
             },
@@ -376,9 +378,9 @@ pub const Vcpu = struct {
                 }
                 // the hlt is stepped over on resume, so an `sti; hlt` shadow ends with it
                 vmwrite(.GUEST_INTERRUPTIBILITY_INFO, 0);
-                // the guest sleeps in VMX non-root until something exits it: a host IRQ or
-                // the preemption timer. `prepareEntry` wakes it when it injects an interrupt.
-                vmwrite(.GUEST_ACTIVITY_STATE, @intFromEnum(ActivityState.hlt));
+                // the scheduler leaves the vcpu out until an interrupt wakes it (`wakeIfPending`),
+                // which is then injected right after the hlt, as if it ended the halt
+                self.state = .halted;
             },
             .triple_fault => {
                 std.log.err("guest triple faulted at rip 0x{x}; not resuming\n", .{vmread(.GUEST_RIP)});
@@ -408,7 +410,6 @@ pub const Vcpu = struct {
         if (!self.launched) self.updateMsrs();
 
         lapic.timerPoll(self);
-        self.vm.pending_irq |= pic_hw.takeReceived();
 
         // a handler or `reinjectInterruptedEvent` already injects something this entry
         const entry_busy = vmread(.VM_ENTRY_INTR_INFO_FIELD) & entry_intr_valid != 0;
@@ -421,8 +422,6 @@ pub const Vcpu = struct {
                     .valid = true,
                 };
                 vmwrite(.VM_ENTRY_INTR_INFO_FIELD, @as(u32, @bitCast(info)));
-                // a halted guest wakes to take it
-                vmwrite(.GUEST_ACTIVITY_STATE, @intFromEnum(ActivityState.active));
             }
         }
 
@@ -438,6 +437,15 @@ pub const Vcpu = struct {
     fn canTakeInterrupt() bool {
         return vmread(.GUEST_RFLAGS) & rflags_if != 0 and
             vmread(.GUEST_INTERRUPTIBILITY_INFO) & 0b11 == 0;
+    }
+
+    /// Makes a halted vcpu runnable again if an interrupt waits for it, or its LAPIC
+    /// timer is due by `now` (`prepareEntry` raises it). software state only, the
+    /// VMCS needn't be current.
+    pub fn wakeIfPending(self: *Vcpu, now: u64) void {
+        if (self.state != .halted) return;
+        const timer_due = if (lapic.timerDeadline(self)) |deadline| deadline <= now else false;
+        if (timer_due or self.hasPendingInterrupt()) self.state = .runnable;
     }
 
     fn hasPendingInterrupt(self: *Vcpu) bool {
@@ -688,12 +696,6 @@ pub export fn __vmExit() callconv(.naked) void {
 const rflags_if: u64 = 1 << 9;
 /// `VM_ENTRY_INTR_INFO_FIELD` holds an event to inject, cleared by every VM-exit
 const entry_intr_valid: u64 = 1 << 31;
-
-/// values of `GUEST_ACTIVITY_STATE`
-const ActivityState = enum(u64) {
-    active = 0,
-    hlt = 1,
-};
 
 /// What `Vcpu.handleExit` does once a VM-exit is decided on.
 pub const ExitAction = enum {

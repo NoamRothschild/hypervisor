@@ -120,14 +120,10 @@ fn dhcpReply(vm: *VMState, in: []const u8, out: []u8) ?usize {
     const reply_udp: *eth.Udp = @constCast(&reply_ip.l4().udp);
     const reply_dhcp: *eth.Dhcp = @constCast(reply_udp.dhcp());
 
-    std.log.info("DHCP MSG\n", .{});
-
     if (!(std.mem.eql(u8, &vm.mac, &req.src) and std.mem.eql(u8, &req.dst, &[6]u8{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }) and
         std.mem.eql(u8, &req_ip.src, &[4]u8{ 0, 0, 0, 0 }) and std.mem.eql(u8, &req_ip.dst, &[4]u8{ 255, 255, 255, 255 }) and
         req_udp.src_port.get() == 68 and req_udp.dst_port.get() == 67)) return null;
     var req_opts: dhcp.Options = .of(in);
-
-    std.log.info("DHCP MSG TO US\n", .{});
 
     const start = eth.header_len + req_ip.headerLen() + @sizeOf(eth.Udp) + @sizeOf(eth.Dhcp);
     var writer: dhcp.OptionWriter = .{
@@ -151,11 +147,9 @@ fn dhcpReply(vm: *VMState, in: []const u8, out: []u8) ?usize {
 
     switch (req_opts.msgType() orelse return null) {
         .discover => {
-            std.log.info("DHCP MSG DISCOVER\n", .{});
             _ = writer.putInt(.msg_type, dhcp.MsgType, .offer);
         },
         .request => {
-            std.log.info("DHCP MSG REQ\n", .{});
             reply_ip.dst = vm.ip;
             _ = writer.putInt(.msg_type, dhcp.MsgType, .ack);
             // NOTE: might also need to supply `.dns` Option with dns servers in this path
